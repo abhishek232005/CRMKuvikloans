@@ -11,7 +11,7 @@ export const dashboardQuickActions: DashboardQuickAction[] = [
   { label: 'Create Lead', to: '/leads/new', permission: 'leads.create' },
   { label: 'Check Eligibility', to: '/eligibility', permission: 'leads.view' },
   { label: 'New Application', to: '/applications/new', permission: 'applications.create' },
-  { label: 'Upload Document', to: '/documents', permission: 'documents.upload' },
+  { label: 'Upload Document', to: '/documents', permission: 'documents.upload' }
 ];
 
 export function dashboardRequestEnabled(preset: DashboardPreset, from: string, to: string) {

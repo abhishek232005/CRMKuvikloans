@@ -1,4 +1,4 @@
-import { Column, Entity, Index, JoinColumn, ManyToOne, Unique } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne, Relation, Unique } from 'typeorm';
 import { CustomerLifecycleStatus, LeadStatus, ProductCategory, RecordStatus } from '../constants/enums';
 import { SoftDeleteEntity } from './base.entity';
 import { Branch, User } from './access.entities';
@@ -27,6 +27,9 @@ export class LoanProduct extends SoftDeleteEntity {
   @Column({ type: 'json', nullable: true }) configuration?: Record<string, unknown>;
 }
 
+@Entity('campaigns')
+export class Campaign extends SoftDeleteEntity { @Index({ unique: true }) @Column({ length: 100 }) code!: string; @Column({ length: 160 }) name!: string; @Column({ type: 'date', nullable: true }) startsOn?: string; @Column({ type: 'date', nullable: true }) endsOn?: string; }
+
 @Entity('customers')
 export class Customer extends SoftDeleteEntity {
   @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string;
@@ -46,32 +49,45 @@ export class Customer extends SoftDeleteEntity {
   @Column({ length: 100, nullable: true }) state?: string;
   @Column({ length: 12, nullable: true }) pincode?: string;
   @Column({ name: 'employment_type', length: 50, nullable: true }) employmentType?: string;
+  @Column({ name: 'professional_type', length: 20, nullable: true }) professionalType?: string;
+  @Column({ name: 'registration_number', length: 100, nullable: true }) registrationNumber?: string;
+  @Column({ name: 'organization_name', length: 180, nullable: true }) organizationName?: string;
+  @Column({ length: 100, nullable: true }) designation?: string;
+  @Column({ name: 'work_location', length: 255, nullable: true }) workLocation?: string;
+  @Column({ name: 'business_address', type: 'text', nullable: true }) businessAddress?: string;
+  @Column({ name: 'business_vintage_months', type: 'int', nullable: true }) businessVintageMonths?: number;
+  @Column({ name: 'net_receipt', type: 'decimal', precision: 15, scale: 2, nullable: true }) netReceipt?: string;
+  @Column({ name: 'existing_emi', type: 'decimal', precision: 15, scale: 2, nullable: true }) existingEmi?: string;
+  @Column({ name: 'ca_bank', length: 255, nullable: true }) caBank?: string;
   @Column({ name: 'monthly_income', type: 'decimal', precision: 15, scale: 2, nullable: true }) monthlyIncome?: string;
   @Column({ name: 'annual_income', type: 'decimal', precision: 15, scale: 2, nullable: true }) annualIncome?: string;
-  @Column({ name: 'existing_emi', type: 'decimal', precision: 15, scale: 2, nullable: true }) existingEmi?: string;
   @Column({ name: 'existing_loans', type: 'decimal', precision: 15, scale: 2, nullable: true }) existingLoans?: string;
   @Column({ name: 'credit_card_outstanding', type: 'decimal', precision: 15, scale: 2, nullable: true }) creditCardOutstanding?: string;
   @Column({ name: 'banking_relationship', length: 255, nullable: true }) bankingRelationship?: string;
   @Column({ name: 'itr_details', length: 255, nullable: true }) itrDetails?: string;
   @Column({ name: 'gst_details', length: 255, nullable: true }) gstDetails?: string;
-  @Column({ name: 'business_vintage_months', type: 'int', nullable: true }) businessVintageMonths?: number;
+  @Column({ name: 'msme_details', length: 255, nullable: true }) msmeDetails?: string;
   @Column({ name: 'credit_score', type: 'smallint', nullable: true }) creditScore?: number;
   @Column({ name: 'source_id', type: 'char', length: 36, nullable: true }) sourceId?: string;
+  @Column({ name: 'campaign_id', type: 'char', length: 36, nullable: true }) campaignId?: string;
   @Column({ name: 'branch_id', type: 'char', length: 36, nullable: true }) branchId?: string;
   @Column({ name: 'assigned_rm_id', type: 'char', length: 36, nullable: true }) assignedRmId?: string;
+  @Index() @Column({ name: 'created_by_user_id', type: 'char', length: 36, nullable: true }) createdByUserId?: string;
   @Column({ name: 'preferred_product_id', type: 'char', length: 36, nullable: true }) preferredProductId?: string;
   @Column({ name: 'requested_loan_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) requestedLoanAmount?: string;
+  @Column({ name: 'document_pending', type: 'boolean', default: true }) documentPending!: boolean;
+  @Index({ unique: true }) @Column({ name: 'intake_lead_id', type: 'char', length: 36, nullable: true }) intakeLeadId?: string;
   @Column({ name: 'loan_tenure_months', type: 'int', nullable: true }) loanTenureMonths?: number;
   @Column({ name: 'loan_purpose', type: 'text', nullable: true }) loanPurpose?: string;
   @Column({ type: 'json', nullable: true }) tags?: string[];
   @ManyToOne(() => User) @JoinColumn({ name: 'assigned_rm_id' }) assignedRm?: User;
+  @ManyToOne(() => User) @JoinColumn({ name: 'created_by_user_id' }) createdBy?: User;
   @ManyToOne(() => Branch) @JoinColumn({ name: 'branch_id' }) branch?: Branch;
   @ManyToOne(() => LeadSource) @JoinColumn({ name: 'source_id' }) source?: LeadSource;
+  @ManyToOne(() => Campaign) @JoinColumn({ name: 'campaign_id' }) campaign?: Campaign;
   @ManyToOne(() => LoanProduct) @JoinColumn({ name: 'preferred_product_id' }) preferredProduct?: LoanProduct;
+  @ManyToOne(() => Lead) @JoinColumn({ name: 'intake_lead_id' }) intakeLead?: Relation<Lead>;
 }
-
-@Entity('campaigns')
-export class Campaign extends SoftDeleteEntity { @Index({ unique: true }) @Column({ length: 100 }) code!: string; @Column({ length: 160 }) name!: string; @Column({ type: 'date', nullable: true }) startsOn?: string; @Column({ type: 'date', nullable: true }) endsOn?: string; }
 
 @Entity('lenders')
 export class Lender extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Index({ unique: true }) @Column({ length: 50 }) code!: string; @Column({ length: 180 }) name!: string; @Column({ name: 'contact_person', length: 120, nullable: true }) contactPerson?: string; @Column({ length: 180, nullable: true }) email?: string; @Column({ length: 20, nullable: true }) phone?: string; @Column({ name: 'min_loan_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) minLoanAmount?: string; @Column({ name: 'max_loan_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) maxLoanAmount?: string; @Column({ type: 'json', nullable: true }) geography?: string[]; @Column({ type: 'text', nullable: true }) notes?: string; @Column({ type: 'enum', enum: RecordStatus, default: RecordStatus.ACTIVE }) status!: RecordStatus; }

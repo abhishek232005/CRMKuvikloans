@@ -2,17 +2,21 @@ import bcrypt from 'bcrypt';
 import { AppDataSource } from '../config/data-source';
 import { env } from '../config/env';
 import { Permission, Role, RolePermission, User, UserRole } from '../entities/access.entities';
-import { Lender, LenderProduct, LeadSource, LoanProduct, ProductPolicy } from '../entities/crm.entities';
+import { Campaign, Lender, LenderProduct, LeadSource, LoanProduct, ProductPolicy } from '../entities/crm.entities';
 import { CommissionRule } from '../entities/work-finance.entities';
 import { EligibilityRule, ProductField, ProductWorkflowStage } from '../entities/product-management.entities';
 import { ProductCategory } from '../constants/enums';
 import { DocumentChecklist } from '../entities/lifecycle.entities';
 
 const roles = ['super_admin', 'business_head', 'sales_manager', 'sales_executive', 'credit_operations', 'legal_technical', 'accounts', 'channel_partner'];
-const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.create', 'customers.update', 'customers.delete', 'leads.view', 'leads.create', 'leads.update', 'leads.assign', 'applications.view', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
+const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.create', 'leads.update', 'leads.assign', 'applications.view', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
 const products = [
   ['PERSONAL_LOAN', 'Personal Loan', ProductCategory.RETAIL], ['HOME_LOAN', 'Home Loan', ProductCategory.RETAIL], ['LAP', 'Loan Against Property', ProductCategory.RETAIL], ['BUSINESS_LOAN', 'Business Loan', ProductCategory.BUSINESS],
   ['NEW_VEHICLE_LOAN', 'New Vehicle Loan', ProductCategory.RETAIL], ['USED_VEHICLE_LOAN', 'Used Vehicle Loan', ProductCategory.RETAIL], ['EDUCATION_LOAN', 'Education Loan', ProductCategory.RETAIL], ['GOLD_LOAN', 'Gold Loan', ProductCategory.RETAIL], ['WORKING_CAPITAL', 'Working Capital', ProductCategory.BUSINESS], ['TERM_LOAN', 'Term Loan', ProductCategory.BUSINESS], ['EQUIPMENT_FINANCE', 'Equipment Finance', ProductCategory.BUSINESS], ['MUDRA_LOAN', 'Mudra Loan', ProductCategory.BUSINESS], ['MSME_LOAN', 'MSME Loan', ProductCategory.BUSINESS], ['CREDIT_CARD', 'Credit Card', ProductCategory.RETAIL], ['INSURANCE_FINANCE', 'Insurance Finance', ProductCategory.OTHER], ['OTHER_LOAN', 'Other Loan', ProductCategory.OTHER],
+] as const;
+const campaigns = [
+  ['WEBSITE', 'Website'], ['WHATSAPP', 'WhatsApp'], ['FACEBOOK', 'Facebook'], ['GOOGLE', 'Google'],
+  ['TELECALLING', 'Telecalling'], ['DSA', 'DSA'], ['REFERRAL', 'Referral'], ['BRANCH', 'Branch'], ['EXISTING_CUSTOMER', 'Existing Customer'],
 ] as const;
 
 async function seed() {
@@ -39,6 +43,7 @@ async function seed() {
       await manager.getRepository(DocumentChecklist).upsert([{ productId: product.id, documentType: 'PAN', category: 'KYC', isRequired: true }, { productId: product.id, documentType: 'ADDRESS_PROOF', category: 'KYC', isRequired: true }], ['productId', 'documentType']);
     }
     for (const name of ['Website', 'WhatsApp', 'Facebook', 'Google', 'Telecalling', 'DSA', 'Referral', 'Branch', 'Existing Customer']) await manager.getRepository(LeadSource).upsert({ name }, ['name']);
+    for (const [code, name] of campaigns) await manager.getRepository(Campaign).upsert({ code, name }, ['code']);
     await manager.getRepository(Lender).upsert({ businessId: 'KUV-LENDER-000001', code: 'DEMO_BANK', name: 'Demo Bank' }, ['code']);
     const lender = await manager.getRepository(Lender).findOneByOrFail({ code: 'DEMO_BANK' });
     const personalLoan = await manager.getRepository(LoanProduct).findOneByOrFail({ code: 'PERSONAL_LOAN' });

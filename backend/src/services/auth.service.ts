@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import nodemailer from "nodemailer";
 import type { Request } from "express";
 import { AppDataSource } from "../config/data-source";
-import { IsNull } from "typeorm";
+import { In, IsNull } from "typeorm";
 import { env } from "../config/env";
 import { RecordStatus, AuditAction } from "../constants/enums";
 import {
@@ -44,12 +44,13 @@ export async function getAuthUser(id: string): Promise<AuthenticatedUser> {
   });
   const roleIds = roleRows.map((row) => row.roleId);
   const roles = roleIds.length
-    ? await AppDataSource.getRepository(Role).findByIds(roleIds)
+    ? await AppDataSource.getRepository(Role).findBy({ id: In(roleIds), status: RecordStatus.ACTIVE })
     : [];
-  const permissionRows = roleIds.length
+  const activeRoleIds = roles.map(role => role.id);
+  const permissionRows = activeRoleIds.length
     ? await AppDataSource.getRepository(RolePermission)
         .createQueryBuilder("rp")
-        .where("rp.role_id IN (:...roleIds)", { roleIds })
+        .where("rp.role_id IN (:...roleIds)", { roleIds: activeRoleIds })
         .getMany()
     : [];
   const permissionIds = [
@@ -242,5 +243,3 @@ export async function resetPassword(token: string, password: string) {
   });
   await audit(reset.userId, AuditAction.UPDATE, "password_reset", reset.userId);
 }
-
-

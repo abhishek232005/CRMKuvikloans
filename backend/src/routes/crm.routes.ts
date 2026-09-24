@@ -27,56 +27,79 @@ crmRouter.post(
 crmRouter.get(
   "/customers/:id/loans",
   requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
   customers.listCustomerLoans,
 );
 crmRouter.get(
   "/customers/:id/documents",
   requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
   customers.listDocuments,
 );
 crmRouter.get(
   "/customers/:id/activities",
   requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
   customers.listActivities,
 );
 crmRouter.post(
   "/customers/:id/activities",
   requirePermission("customers.update"),
+  customers.ensureCustomerAccess,
   customers.addActivity,
 );
 crmRouter.get(
   "/customers/:id/notes",
   requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
   customers.listNotes,
+);
+crmRouter.get(
+  "/customers/:id/ownership",
+  requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
+  customers.customerOwnership,
+);
+crmRouter.get(
+  "/customers/:id/audit-history",
+  requirePermission("customers.view", "audit.view"),
+  customers.ensureCustomerAccess,
+  customers.customerAuditHistory,
 );
 crmRouter.post(
   "/customers/:id/notes",
   requirePermission("customers.update"),
+  customers.ensureCustomerAccess,
   customers.addNote,
 );
 crmRouter.patch(
   "/customers/:id/status",
-  requirePermission("customers.update"),
+  requirePermission("customers.status"),
+  customers.ensureCustomerAccess,
   customers.setLifecycleStatus,
 );
 crmRouter.patch(
   "/customers/:id/assign",
-  requirePermission("customers.update"),
+  requirePermission("customers.assign"),
+  customers.ensureCustomerAccess,
   customers.assignCustomer,
 );
 crmRouter.get(
   "/customers/:id",
   requirePermission("customers.view"),
+  customers.ensureCustomerAccess,
   customers.getCustomer,
 );
 crmRouter.put(
   "/customers/:id",
   requirePermission("customers.update"),
+  customers.ensureCustomerAccess,
   customers.updateCustomer,
 );
 crmRouter.delete(
   "/customers/:id",
   requirePermission("customers.delete"),
+  customers.ensureCustomerAccess,
   customers.deactivateCustomer,
 );
 crmRouter.get(

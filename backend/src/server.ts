@@ -1,6 +1,6 @@
 import { app } from "./app";
 import { AppDataSource } from "./config/data-source";
-import { env } from "./config/env";
+import { env } from "./config/env"; 
 async function start() {
   await AppDataSource.initialize();
   const server = app.listen(env.PORT, () =>

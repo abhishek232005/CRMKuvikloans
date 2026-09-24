@@ -19,7 +19,7 @@ export async function productDetail(id: string) {
   return { product, fields, workflow, checklist, lenders: mappings.map(mapping => ({ ...mapping.lender, mappingId: mapping.id, policy: policies.find(policy => policy.lenderProductId === mapping.id) })), rules };
 }
 
-const fieldValues: Record<string, string> = { MIN_CIBIL: 'creditScore', MIN_INCOME: 'monthlyIncome', MIN_BUSINESS_VINTAGE: 'businessVintageMonths', MIN_TURNOVER: 'turnover', MAX_LTV: 'ltv', AGE_RANGE: 'age', EMPLOYMENT_TYPE: 'employmentType', PROPERTY_TYPE: 'propertyType', GEOGRAPHY: 'city' };
+const fieldValues: Record<string, string> = { MIN_CIBIL: 'creditScore', MIN_INCOME: 'monthlyIncome', MIN_TURNOVER: 'turnover', MAX_LTV: 'ltv', AGE_RANGE: 'age', EMPLOYMENT_TYPE: 'employmentType', PROPERTY_TYPE: 'propertyType', GEOGRAPHY: 'city' };
 function compare(value: unknown, operator: string, expected: unknown) { const actualNumber = Number(value); const expectedNumber = Number(expected); if (operator === 'GTE') return actualNumber >= expectedNumber; if (operator === 'LTE') return actualNumber <= expectedNumber; if (operator === 'EQ') return String(value).toLowerCase() === String(expected).toLowerCase(); if (operator === 'IN') return Array.isArray(expected) && expected.map(String).includes(String(value)); return false; }
 
 export async function evaluateEligibility(input: { customerId: string; productId: string; leadId?: string; loanAmount: number; values?: Record<string, unknown> }) {
@@ -27,7 +27,7 @@ export async function evaluateEligibility(input: { customerId: string; productId
   if (!customer) throw new AppError(404, 'Customer not found');
   const mappings = await AppDataSource.getRepository(LenderProduct).find({ where: { productId: input.productId, status: RecordStatus.ACTIVE }, relations: ['lender'] });
   const rules = await AppDataSource.getRepository(EligibilityRule).find({ where: { productId: input.productId, status: RecordStatus.ACTIVE } });
-  const values: Record<string, unknown> = { ...input.values, creditScore: customer.creditScore, monthlyIncome: Number(customer.monthlyIncome ?? 0), businessVintageMonths: customer.businessVintageMonths, employmentType: customer.employmentType, city: customer.city, loanAmount: input.loanAmount };
+  const values: Record<string, unknown> = { ...input.values, creditScore: customer.creditScore, monthlyIncome: Number(customer.monthlyIncome ?? 0), employmentType: customer.employmentType, city: customer.city, loanAmount: input.loanAmount };
   const recommendations = mappings.filter(mapping => mapping.lender.status === RecordStatus.ACTIVE).map(mapping => {
     const applicable = rules.filter(rule => !rule.lenderId || rule.lenderId === mapping.lenderId);
     const failedRules = applicable.filter(rule => !compare(values[fieldValues[rule.ruleType] ?? rule.ruleType], rule.operator, rule.ruleValue)).map(rule => rule.ruleType);
