@@ -6,6 +6,16 @@ export const CUSTOMER_EMPLOYMENT_TYPES = [
   'Self Employed',
   'Professional',
 ] as const;
+export const CUSTOMER_FOLLOW_UP_STATUSES = {
+  'Meeting / Discussion': ['First Meeting Pending', 'Meeting Pending', 'Meeting Done', 'Discussion Pending', 'Discussion Done'],
+  Documents: ['Documents Pending', 'Documents Partially Received', 'Documents Received', 'Documents Verified'],
+  Login: ['Login Pending', 'Login Done', 'Login Under Process'],
+  Credit: ['Credit Pending', 'Credit Query Raised', 'Query Resolved', 'Credit Approved'],
+  Sanction: ['Sanction Pending', 'Sanctioned'],
+  Disbursement: ['Disbursement Pending', 'Part Disbursement', 'Fully Disbursement'],
+  'Rejected / Rework': ['Rejected', 'Rework Required', 'Alternative Lender Required', 'Customer Withdrawn'],
+} as const;
+export const CUSTOMER_LOAN_TYPES = ['Personal Loan', 'Business Loan', 'Home Loan', 'LAP / Mortgage Loan', 'Professional Loan', 'CC / OD / Working Capital', 'Commercial Purchase Loan', 'New Car Loan', 'Used Car Loan', 'Insurance', 'Credit Card', 'Other'] as const;
 
 const lifecycleStatuses = Object.values(CustomerLifecycleStatus) as [
   string,
@@ -15,7 +25,7 @@ const lifecycleStatuses = Object.values(CustomerLifecycleStatus) as [
 /** Single source of truth for Customer create and partial-update validation. */
 export const customerInput = z.object({
   fullName: z.string().min(2).max(180),
-  mobile: z.string().min(8).max(20),
+  mobile: z.string().regex(/^\d{10}$/, 'Mobile must be exactly 10 digits'),
   alternateMobile: z.string().max(20).optional(),
   email: z.string().email().optional(),
   dob: z.string().optional(),
@@ -48,10 +58,17 @@ export const customerInput = z.object({
   state: z.string().max(100).optional(),
   pincode: z.string().max(12).optional(),
   sourceId: z.string().uuid().optional(),
+  leadSourceType: z.enum(['Employed', 'Connected', 'Online']).optional(),
+  employeeName: z.string().max(180).optional(),
+  channelName: z.string().max(180).optional(),
+  onlineSourceName: z.string().max(180).optional(),
   campaignId: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
   assignedRmId: z.string().uuid().optional(),
   preferredProductId: z.string().uuid().optional(),
+  preferredLoanType: z.enum(CUSTOMER_LOAN_TYPES).optional(),
+  followUpType: z.enum(Object.keys(CUSTOMER_FOLLOW_UP_STATUSES) as [keyof typeof CUSTOMER_FOLLOW_UP_STATUSES, ...(keyof typeof CUSTOMER_FOLLOW_UP_STATUSES)[]]).optional(),
+  currentStatus: z.string().max(80).optional(),
   requestedLoanAmount: z.coerce.number().nonnegative().optional(),
   documentPending: z.boolean().optional(),
   remark: z.string().max(3000).optional(),
@@ -62,11 +79,33 @@ export const customerInput = z.object({
   lifecycleStatus: z.enum(lifecycleStatuses).optional(),
 });
 
+function validateWorkflow(data: { followUpType?: keyof typeof CUSTOMER_FOLLOW_UP_STATUSES; currentStatus?: string }, ctx: z.RefinementCtx) {
+  if (data.followUpType !== undefined && data.currentStatus !== undefined && !(CUSTOMER_FOLLOW_UP_STATUSES[data.followUpType] as readonly string[]).includes(data.currentStatus)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Current status must match the follow-up type' });
+  }
+  if ((data.followUpType === undefined) !== (data.currentStatus === undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Follow-up type and current status must be supplied together' });
+  }
+}
+function validateCustomLoanType(data: { preferredLoanType?: string; loanPurpose?: string }, ctx: z.RefinementCtx) {
+  if (data.preferredLoanType === 'Other' && !data.loanPurpose?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['loanPurpose'], message: 'Enter the custom loan type' });
+}
+export const customerUpdateInput = customerInput.partial().superRefine((data, ctx) => { validateWorkflow(data, ctx); validateCustomLoanType(data, ctx); });
+
 /** Customer intake creation always includes the minimum data needed for its Lead. */
 export const customerCreateInput = customerInput.extend({
   employmentType: z.enum(CUSTOMER_EMPLOYMENT_TYPES),
-  sourceId: z.string().uuid(),
-  campaignId: z.string().uuid(),
-  preferredProductId: z.string().uuid(),
+  leadSourceType: z.enum(['Employed', 'Connected', 'Online']),
+  employeeName: z.string().min(1).max(180).optional(),
+  channelName: z.string().min(1).max(180).optional(),
+  onlineSourceName: z.string().min(1).max(180).optional(),
+  preferredLoanType: z.enum(CUSTOMER_LOAN_TYPES),
   requestedLoanAmount: z.coerce.number().positive(),
+  followUpType: z.enum(Object.keys(CUSTOMER_FOLLOW_UP_STATUSES) as [keyof typeof CUSTOMER_FOLLOW_UP_STATUSES, ...(keyof typeof CUSTOMER_FOLLOW_UP_STATUSES)[]]),
+  currentStatus: z.string().min(1).max(80),
+}).superRefine((data, ctx) => {
+  validateCustomLoanType(data, ctx);
+  const field = data.leadSourceType === 'Employed' ? 'employeeName' : data.leadSourceType === 'Connected' ? 'channelName' : 'onlineSourceName';
+  if (!data[field]?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `${field} is required for this lead source` });
+  if (!(CUSTOMER_FOLLOW_UP_STATUSES[data.followUpType] as readonly string[]).includes(data.currentStatus)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Current status must match the follow-up type' });
 });

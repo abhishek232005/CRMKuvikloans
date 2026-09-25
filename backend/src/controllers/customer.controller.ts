@@ -11,7 +11,7 @@ import { AppError } from '../middleware/error-handler';
 import { nextBusinessId } from '../services/business-id.service';
 import { normalizeFinancialProfile } from '../services/customer-profile.service';
 import { decryptField, encryptField, maskSensitive } from '../utils/field-crypto';
-import { customerCreateInput, customerInput } from '../validation/customer.validation';
+import { CUSTOMER_LOAN_TYPES, customerCreateInput, customerInput, customerUpdateInput } from '../validation/customer.validation';
 import { notifyAuditViewersSafely, ownershipPeople, requireAccessibleCustomer, scopeCustomers } from '../services/customer-ownership.service';
 
 const statuses = Object.values(CustomerLifecycleStatus);
@@ -21,13 +21,13 @@ const decimal = (value?: number) => value === undefined ? undefined : value.toFi
 function safeCustomer(customer: Customer) {
   let pan: string | null = null;
   if (customer.panEncrypted) { try { pan = maskSensitive(decryptField(customer.panEncrypted)); } catch { pan = null; } }
-  return { ...customer, pan, panEncrypted: undefined, aadhaar: customer.aadhaarLastFour ? `XXXX XXXX ${customer.aadhaarLastFour}` : null };
+  return { ...customer, preferredLoanType: customer.preferredLoanType ?? customer.preferredProduct?.name, pan, panEncrypted: undefined, aadhaar: customer.aadhaarLastFour ? `XXXX XXXX ${customer.aadhaarLastFour}` : null };
 }
 async function audit(userId: string | undefined, action: AuditAction, customerId: string, changed: Record<string, unknown>, previous?: Record<string, unknown>) { await AppDataSource.getRepository(AuditLog).save({ userId, action, module: 'customers', entityType: 'Customer', entityId: customerId, oldValue: previous, newValue: changed }); }
 async function activity(customerId: string, type: string, description: string, createdById?: string, isSystem = true) { await AppDataSource.getRepository(CustomerActivity).save({ customerId, type, description, createdById, isSystem }); }
 async function validateAssignment(branchId?: string, userId?: string) { if (!userId) return; if (!branchId) throw new AppError(400, 'A branch is required when assigning an employee'); const user = await AppDataSource.getRepository(User).findOneBy({ id: userId }); if (!user || user.status !== RecordStatus.ACTIVE || user.branchId !== branchId) throw new AppError(400, 'Assigned employee must be active and belong to the selected branch'); }
 async function duplicateCheck(mobile: string, email?: string, excludeId?: string) { const repo = AppDataSource.getRepository(Customer); const mobileQuery = repo.createQueryBuilder('customer').where("REPLACE(REPLACE(REPLACE(customer.mobile, '-', ''), ' ', ''), '+', '') = :mobile", { mobile: normalizeMobile(mobile) }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) mobileQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await mobileQuery.getOne()) throw new AppError(409, 'A customer with this mobile number already exists'); if (email) { const emailQuery = repo.createQueryBuilder('customer').where('LOWER(customer.email) = :email', { email: email.toLowerCase() }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) emailQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await emailQuery.getOne()) throw new AppError(409, 'A customer with this email already exists'); } }
-async function validateIntakeReferences(data: { preferredProductId?: string; sourceId?: string; campaignId?: string }, userId?: string) {
+async function validateIntakeReferences(data: { preferredProductId?: string | null; preferredLoanType?: typeof CUSTOMER_LOAN_TYPES[number]; sourceId?: string; campaignId?: string; loanPurpose?: string }, userId?: string) {
   const [product, source, campaign, owner] = await Promise.all([
     data.preferredProductId ? AppDataSource.getRepository(LoanProduct).findOneBy({ id: data.preferredProductId, status: RecordStatus.ACTIVE }) : undefined,
     data.sourceId ? AppDataSource.getRepository(LeadSource).findOneBy({ id: data.sourceId, status: RecordStatus.ACTIVE }) : undefined,
@@ -35,11 +35,13 @@ async function validateIntakeReferences(data: { preferredProductId?: string; sou
     userId ? AppDataSource.getRepository(User).findOneBy({ id: userId }) : undefined,
   ]);
   if (data.preferredProductId && !product) throw new AppError(400, 'Loan product must be active');
+  if (data.preferredLoanType === 'Other' && !data.loanPurpose?.trim()) throw new AppError(400, 'Enter the custom loan type');
+  if (data.preferredLoanType && product && product.name !== data.preferredLoanType) throw new AppError(400, 'Loan product does not match the selected customer loan type');
   if (data.sourceId && !source) throw new AppError(400, 'Lead source must be active');
   if (data.campaignId && !campaign) throw new AppError(400, 'Campaign not found');
   if (userId && (!owner || owner.status !== RecordStatus.ACTIVE)) throw new AppError(403, 'The authenticated lead owner must be active');
 }
-const leadSyncFields = ['sourceId', 'campaignId', 'preferredProductId', 'requestedLoanAmount', 'remark'];
+const leadSyncFields = ['preferredProductId', 'preferredLoanType', 'requestedLoanAmount', 'remark'];
 
 /** Applies the same scoped-view policy to detail and nested Customer routes. */
 export const ensureCustomerAccess: RequestHandler = async (req, _res, next) => {
@@ -119,19 +121,20 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
     if (data.assignedRmId && !req.auth?.permissions.includes('customers.assign')) throw new AppError(403, 'You do not have permission to assign a customer');
     await duplicateCheck(data.mobile, data.email);
     await validateAssignment(data.branchId, data.assignedRmId);
-    await validateIntakeReferences(data, req.auth?.id);
+    const matchingProduct = await AppDataSource.getRepository(LoanProduct).findOneBy({ name: data.preferredLoanType, status: RecordStatus.ACTIVE });
+    const preferredProductId = data.preferredProductId ?? matchingProduct?.id;
+    await validateIntakeReferences({ ...data, preferredProductId }, req.auth?.id);
     const { pan, lifecycleStatus, remark, intakeLeadId: _ignoredIntakeLead, ...fields } = data;
     const financial = normalizeFinancialProfile(data);
     const { customer, lead } = await AppDataSource.transaction(async manager => {
       const customer = await manager.getRepository(Customer).save(manager.getRepository(Customer).create({
-        ...fields, ...financial, netReceipt: decimal(data.netReceipt), existingEmi: decimal(data.existingEmi), email: data.email?.toLowerCase(), panEncrypted: encryptField(pan) ?? undefined,
+        ...fields, preferredProductId, ...financial, netReceipt: decimal(data.netReceipt), existingEmi: decimal(data.existingEmi), email: data.email?.toLowerCase(), panEncrypted: encryptField(pan) ?? undefined,
         requestedLoanAmount: decimal(data.requestedLoanAmount), documentPending: data.documentPending ?? true,
         lifecycleStatus: (lifecycleStatus as CustomerLifecycleStatus | undefined) ?? CustomerLifecycleStatus.ASSIGNED, createdByUserId: req.auth?.id,
         businessId: await nextBusinessId(manager, 'customer'),
       }));
       const lead = await manager.getRepository(Lead).save(manager.getRepository(Lead).create({
-        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, sourceId: data.sourceId,
-        campaignId: data.campaignId, productId: data.preferredProductId, assignedToId: req.auth?.id,
+        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, productId: preferredProductId, assignedToId: req.auth?.id,
         status: LeadStatus.ASSIGNED, requiredAmount: decimal(data.requestedLoanAmount),
         snapshot: remark?.trim() ? { notes: remark.trim() } : undefined,
       }));
@@ -153,7 +156,7 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
 };
 export const updateCustomer: RequestHandler = async (req, res, next) => {
   try {
-    const data = customerInput.partial().parse(req.body);
+    const data = customerUpdateInput.parse(req.body);
     if (data.assignedRmId !== undefined || data.branchId !== undefined) throw new AppError(400, 'Use the customer assignment endpoint to change assignment');
     if (data.lifecycleStatus !== undefined) throw new AppError(400, 'Use the customer status endpoint to change status');
     const customer = await requireAccessibleCustomer(String(req.params.id), req.auth);
@@ -161,7 +164,9 @@ export const updateCustomer: RequestHandler = async (req, res, next) => {
     if (data.mobile || data.email) await duplicateCheck(data.mobile ?? customer.mobile, data.email ?? customer.email, customer.id);
     const { pan, remark, intakeLeadId, lifecycleStatus: _ignoredLifecycle, ...fields } = data;
     const financial = normalizeFinancialProfile(data);
-    await validateIntakeReferences({ preferredProductId: data.preferredProductId, sourceId: data.sourceId, campaignId: data.campaignId });
+    const matchingProduct = data.preferredLoanType ? await AppDataSource.getRepository(LoanProduct).findOneBy({ name: data.preferredLoanType, status: RecordStatus.ACTIVE }) : undefined;
+    const preferredProductId = data.preferredLoanType !== undefined ? matchingProduct?.id ?? null : data.preferredProductId;
+    await validateIntakeReferences({ preferredProductId, preferredLoanType: data.preferredLoanType, loanPurpose: data.loanPurpose });
     const syncRequested = leadSyncFields.some(field => field in data);
     const saved = await AppDataSource.transaction(async manager => {
       if (!customer.intakeLeadId && syncRequested) {
@@ -176,6 +181,7 @@ export const updateCustomer: RequestHandler = async (req, res, next) => {
         }
       }
       Object.assign(customer, fields, financial, {
+        ...(data.preferredLoanType !== undefined ? { preferredProductId: preferredProductId ?? null } : {}),
         ...(data.netReceipt !== undefined ? { netReceipt: decimal(data.netReceipt) } : {}),
         ...(data.existingEmi !== undefined ? { existingEmi: decimal(data.existingEmi) } : {}),
         email: data.email?.toLowerCase() ?? customer.email,
@@ -187,9 +193,7 @@ export const updateCustomer: RequestHandler = async (req, res, next) => {
       if (customer.intakeLeadId && syncRequested) {
         lead = await manager.getRepository(Lead).findOneBy({ id: customer.intakeLeadId, customerId: customer.id });
         if (!lead) throw new AppError(409, 'The linked intake lead is unavailable');
-        if (data.sourceId !== undefined) lead.sourceId = data.sourceId;
-        if (data.campaignId !== undefined) lead.campaignId = data.campaignId;
-        if (data.preferredProductId !== undefined) lead.productId = data.preferredProductId;
+        if (data.preferredLoanType !== undefined || data.preferredProductId !== undefined) lead.productId = preferredProductId ?? null;
         if (data.requestedLoanAmount !== undefined) lead.requiredAmount = decimal(data.requestedLoanAmount);
         if (remark !== undefined) lead.snapshot = { ...(lead.snapshot ?? {}), ...(remark.trim() ? { notes: remark.trim() } : { notes: '' }) };
         await manager.getRepository(Lead).save(lead);
