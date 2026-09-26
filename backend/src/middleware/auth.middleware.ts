@@ -44,3 +44,10 @@ export const requireAnyPermission =
     }
     next();
   };
+
+/** Blocks employee accounts from modules reserved for admin workflows. */
+export const denyEmployee: RequestHandler = (req, _res, next) => {
+  if (req.auth?.roles.includes("sales_executive") && !req.auth.roles.includes("super_admin"))
+    return next(new AppError(403, "This module is not available to employees"));
+  next();
+};

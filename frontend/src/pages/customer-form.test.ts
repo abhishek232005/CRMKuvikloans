@@ -30,7 +30,8 @@ describe('Customer intake form', () => {
   it('builds a salary payload without removed fields', () => {
     const values = customerFormValues({ fullName: 'Customer QA', mobile: '9876543210', employmentType: 'Salary', organizationName: 'Kuvik', monthlyIncome: 50000, existingEmi: 12000, workLocation: 'Pune', requestedLoanAmount: 200000, preferredProductId: '11111111-1111-4111-8111-111111111111', leadSourceType: 'Connected', channelName: 'Referral' });
     const payload = customerPayload(values, false);
-    expect(payload).toMatchObject({ employmentType: 'Salary', organizationName: 'Kuvik', monthlyIncome: 50000, existingEmi: 12000, documentPending: true });
+    expect(payload).toMatchObject({ employmentType: 'Salary', organizationName: 'Kuvik', monthlyIncome: 50000, existingEmi: 12000 });
+    expect(payload).not.toHaveProperty('documentPending');
     expect(payload).not.toHaveProperty('alternateMobile');
     expect(payload).not.toHaveProperty('annualIncome');
     expect(payload).not.toHaveProperty('occupation');
@@ -38,10 +39,10 @@ describe('Customer intake form', () => {
     expect(payload).toHaveProperty('channelName', 'Referral');
   });
 
-  it('maps professional-only financial fields and preserves document-pending state', () => {
-    const values = customerFormValues({ employmentType: 'Professional', professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000, lifecycleStatus: 'REJECTED', documentPending: false });
+  it('maps professional-only financial fields without exposing removed fields', () => {
+    const values = customerFormValues({ employmentType: 'Professional', professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000, lifecycleStatus: 'REJECTED' });
     const payload = customerPayload(values, true);
-    expect(payload).toMatchObject({ professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000, documentPending: false });
+    expect(payload).toMatchObject({ professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000 });
     expect(payload).not.toHaveProperty('caBank');
     expect(payload).not.toHaveProperty('organizationName');
     expect(payload).not.toHaveProperty('lifecycleStatus');

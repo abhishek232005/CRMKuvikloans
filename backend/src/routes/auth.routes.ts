@@ -10,3 +10,4 @@ authRouter.post('/logout', authenticate, controller.logout);
 authRouter.post('/forgot-password', limiter, controller.forgotPassword);
 authRouter.post('/reset-password', limiter, controller.resetPassword);
 authRouter.get('/me', authenticate, controller.me);
+authRouter.post('/change-password', authenticate, controller.changePassword);

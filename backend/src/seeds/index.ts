@@ -7,9 +7,13 @@ import { CommissionRule } from '../entities/work-finance.entities';
 import { EligibilityRule, ProductField, ProductWorkflowStage } from '../entities/product-management.entities';
 import { ProductCategory } from '../constants/enums';
 import { DocumentChecklist } from '../entities/lifecycle.entities';
+import { In } from 'typeorm';
 
 const roles = ['super_admin', 'business_head', 'sales_manager', 'sales_executive', 'credit_operations', 'legal_technical', 'accounts', 'channel_partner'];
-const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.create', 'leads.update', 'leads.assign', 'applications.view', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
+const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.view_all', 'leads.create', 'leads.update', 'leads.assign', 'applications.view', 'applications.view_all', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
+const employees = [
+  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@gmail.com'], ['Fardeen', 'Khan', 'fardeen@gamil.com'], ['Jyoti', '', 'jyoti@gmail.com'], ['Divya', '', 'divya@gmail.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@gmail.com'],
+] as const;
 const products = [
   ['PERSONAL_LOAN', 'Personal Loan', ProductCategory.RETAIL], ['HOME_LOAN', 'Home Loan', ProductCategory.RETAIL], ['LAP', 'LAP / Mortgage Loan', ProductCategory.RETAIL], ['BUSINESS_LOAN', 'Business Loan', ProductCategory.BUSINESS],
   ['PROFESSIONAL_LOAN', 'Professional Loan', ProductCategory.RETAIL], ['NEW_VEHICLE_LOAN', 'New Car Loan', ProductCategory.RETAIL], ['USED_VEHICLE_LOAN', 'Used Car Loan', ProductCategory.RETAIL], ['COMMERCIAL_PURCHASE', 'Commercial Purchase Loan', ProductCategory.BUSINESS], ['CC_OD_WORKING_CAPITAL', 'CC / OD / Working Capital', ProductCategory.BUSINESS], ['EDUCATION_LOAN', 'Education Loan', ProductCategory.RETAIL], ['GOLD_LOAN', 'Gold Loan', ProductCategory.RETAIL], ['WORKING_CAPITAL', 'Working Capital', ProductCategory.BUSINESS], ['TERM_LOAN', 'Term Loan', ProductCategory.BUSINESS], ['EQUIPMENT_FINANCE', 'Equipment Finance', ProductCategory.BUSINESS], ['MUDRA_LOAN', 'Mudra Loan', ProductCategory.BUSINESS], ['MSME_LOAN', 'MSME Loan', ProductCategory.BUSINESS], ['CREDIT_CARD', 'Credit Card', ProductCategory.RETAIL], ['INSURANCE_FINANCE', 'Insurance', ProductCategory.OTHER], ['OTHER_LOAN', 'Other', ProductCategory.OTHER],
@@ -29,6 +33,15 @@ async function seed() {
     await manager.getRepository(User).upsert({ email: env.SEED_ADMIN_EMAIL, passwordHash: await bcrypt.hash(env.SEED_ADMIN_PASSWORD, 12), firstName: 'Kuvik', lastName: 'Administrator' }, ['email']);
     const admin = await manager.getRepository(User).findOneByOrFail({ email: env.SEED_ADMIN_EMAIL });
     await manager.createQueryBuilder().insert().into(UserRole).values({ userId: admin.id, roleId: adminRole.id }).orIgnore().execute();
+    const employeeRole = await manager.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
+    const employeePermissionCodes = ['customers.view', 'customers.create', 'customers.update', 'leads.view', 'leads.create', 'leads.update', 'applications.view', 'applications.create', 'applications.update', 'documents.view', 'documents.upload'];
+    const employeePermissions = await manager.getRepository(Permission).findBy({ code: In(employeePermissionCodes) });
+    for (const permission of employeePermissions) await manager.createQueryBuilder().insert().into(RolePermission).values({ roleId: employeeRole.id, permissionId: permission.id }).orIgnore().execute();
+    for (const [firstName, lastName, email] of employees) {
+      let employee = await manager.getRepository(User).findOneBy({ email });
+      if (!employee) employee = await manager.getRepository(User).save({ email, firstName, lastName: lastName || undefined, passwordHash: await bcrypt.hash('Kuvik@1234', 12), status: 'active' as never });
+      await manager.createQueryBuilder().insert().into(UserRole).values({ userId: employee.id, roleId: employeeRole.id }).orIgnore().execute();
+    }
     for (const [code, name, category] of products) await manager.getRepository(LoanProduct).upsert({ code, name, category }, ['code']);
     for (const product of await manager.getRepository(LoanProduct).find()) {
       await manager.getRepository(ProductWorkflowStage).upsert([{ productId: product.id, code: 'ENQUIRY', name: 'Enquiry', stageOrder: 1 }, { productId: product.id, code: 'ELIGIBILITY', name: 'Eligibility', stageOrder: 2 }, { productId: product.id, code: 'DOCUMENTS', name: 'Documents', stageOrder: 3 }], ['productId', 'code']);

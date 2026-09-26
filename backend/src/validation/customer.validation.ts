@@ -70,7 +70,6 @@ export const customerInput = z.object({
   followUpType: z.enum(Object.keys(CUSTOMER_FOLLOW_UP_STATUSES) as [keyof typeof CUSTOMER_FOLLOW_UP_STATUSES, ...(keyof typeof CUSTOMER_FOLLOW_UP_STATUSES)[]]).optional(),
   currentStatus: z.string().max(80).optional(),
   requestedLoanAmount: z.coerce.number().nonnegative().optional(),
-  documentPending: z.boolean().optional(),
   remark: z.string().max(3000).optional(),
   intakeLeadId: z.string().uuid().optional(),
   loanTenureMonths: z.coerce.number().int().positive().max(600).optional(),

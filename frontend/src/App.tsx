@@ -46,6 +46,12 @@ function Protected() {
     );
   return user ? <Outlet /> : <Navigate to="/login" replace />;
 }
+function AdminModulesOnly() {
+  const { user } = useAuth();
+  return user?.roles.includes("sales_executive") && !user.roles.includes("super_admin")
+    ? <Navigate to="/customers" replace />
+    : <Outlet />;
+}
 export default function App() {
   return (
     <AuthProvider>
@@ -55,7 +61,6 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route element={<Protected />}>
           <Route element={<AppLayout />}>
-            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/customers" element={<CustomersPage />} />
             <Route path="/customers/new" element={<NewCustomerPage />} />
             <Route path="/customers/:id/edit" element={<EditCustomerPage />} />
@@ -64,16 +69,12 @@ export default function App() {
             <Route path="/leads/new" element={<NewLeadPage />} />
             <Route path="/leads/:id/edit" element={<EditLeadPage />} />
             <Route path="/leads/:id" element={<LeadDetailPage />} />
+            <Route element={<AdminModulesOnly />}>
+            <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/applications" element={<ApplicationsPage />} />
             <Route path="/applications/new" element={<NewApplicationPage />} />
-            <Route
-              path="/applications/:id/edit"
-              element={<EditApplicationPage />}
-            />
-            <Route
-              path="/applications/:id"
-              element={<ApplicationDetailPage />}
-            />
+            <Route path="/applications/:id/edit" element={<EditApplicationPage />} />
+            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
             <Route path="/products" element={<ProductsPage />} />
             <Route path="/products/new" element={<NewProductPage />} />
             <Route path="/products/:id" element={<ProductDetailPage />} />
@@ -84,6 +85,7 @@ export default function App() {
             <Route path="/documents" element={<DocumentsPage />} />
             <Route path="/users" element={<UsersPage />} />
             <Route path="/roles" element={<RolesPage />} />
+            </Route>
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
         </Route>

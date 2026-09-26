@@ -54,7 +54,6 @@ export type CustomerFormValues = {
   onlineSourceOther: string;
   remark: string;
   lifecycleStatus: "ACTIVE" | "INACTIVE";
-  documentPending: "yes" | "no";
   intakeLeadId: string;
 };
 
@@ -102,7 +101,6 @@ export const emptyCustomerFormValues: CustomerFormValues = {
   onlineSourceOther: "",
   remark: "",
   lifecycleStatus: "ACTIVE",
-  documentPending: "yes",
   intakeLeadId: "",
 };
 
@@ -124,7 +122,6 @@ export function customerFormValues(
     if (key in values && value !== undefined && value !== null)
       (values as Record<string, string>)[key] = String(value);
   }
-  values.documentPending = source?.documentPending === false ? "no" : "yes";
   values.lifecycleStatus =
     source?.lifecycleStatus === "INACTIVE" ? "INACTIVE" : "ACTIVE";
   values.remark = source?.intakeLead?.snapshot?.notes ?? values.remark;
@@ -267,7 +264,6 @@ export function customerPayload(values: CustomerFormValues, edit: boolean) {
         : values.onlineSourceName,
     ),
     remark: asText(values.remark),
-    documentPending: values.documentPending === "yes",
     intakeLeadId: asText(values.intakeLeadId),
   });
   if (!edit) {

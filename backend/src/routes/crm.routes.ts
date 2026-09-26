@@ -116,20 +116,24 @@ crmRouter.post(
 crmRouter.get(
   "/leads/:id",
   requirePermission("leads.view"),
+  controller.ensureLeadAccess,
   controller.getLead,
 );
 crmRouter.put(
   "/leads/:id",
   requirePermission("leads.update"),
+  controller.ensureLeadAccess,
   controller.updateLead,
 );
 crmRouter.post(
   "/leads/:id/assign",
   requirePermission("leads.assign"),
+  controller.ensureLeadAccess,
   controller.assignLead,
 );
 crmRouter.post(
   "/leads/:id/status",
   requirePermission("leads.update"),
+  controller.ensureLeadAccess,
   controller.updateLeadStatus,
 );

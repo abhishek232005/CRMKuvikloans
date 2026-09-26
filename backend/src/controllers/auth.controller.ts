@@ -73,3 +73,10 @@ export const resetPassword: RequestHandler = async (req, res, next) => {
     next(error);
   }
 };
+export const changePassword: RequestHandler = async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(12) }).parse(req.body);
+    await auth.changePassword(req.auth!.id, currentPassword, newPassword);
+    res.json({ success: true, message: 'Password changed. Sign in again.' });
+  } catch (error) { next(error); }
+};

@@ -11,14 +11,19 @@ import {
 } from "../entities/access.entities";
 import { RecordStatus } from "../constants/enums";
 import { AppError } from "../middleware/error-handler";
-import { In } from "typeorm";
+import { In, IsNull, type Repository } from "typeorm";
+import { Customer, Lead } from "../entities/crm.entities";
+import { LoanApplication } from "../entities/lifecycle.entities";
+import { AuditAction } from "../constants/enums";
+import { AuditLog } from "../entities/work-finance.entities";
+import { AuthSession } from "../entities/auth.entities";
 
 const userInput = z.object({
   email: z.string().email(),
   firstName: z.string().min(1),
   lastName: z.string().optional(),
   password: z.string().min(12).optional(),
-  roleIds: z.array(z.string().uuid()).default([]),
+  roleIds: z.array(z.string().uuid()).min(1, 'Select at least one role').default([]),
   status: z.nativeEnum(RecordStatus).optional(),
 });
 const roleInput = z.object({
@@ -99,6 +104,7 @@ export const updateUser: RequestHandler = async (req, res, next) => {
     });
     await AppDataSource.transaction(async manager => {
       await manager.getRepository(User).save(user);
+      if (data.password || data.status === RecordStatus.INACTIVE) await manager.getRepository(AuthSession).update({ userId: user.id, revokedAt: IsNull() }, { revokedAt: new Date() });
       if (data.roleIds) {
         await manager.getRepository(UserRole).delete({ userId: user.id });
         if (data.roleIds.length) await manager.getRepository(UserRole).insert(data.roleIds.map(roleId => ({ userId: user.id, roleId })));
@@ -108,6 +114,34 @@ export const updateUser: RequestHandler = async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+export const assignRecord: RequestHandler = async (req, res, next) => {
+  try {
+    const { userId, entityType, recordId } = z.object({ userId: z.string().uuid(), entityType: z.enum(['customer', 'lead', 'application']), recordId: z.string().uuid() }).parse(req.body);
+    const user = await AppDataSource.getRepository(User).findOneBy({ id: userId });
+    if (!user || user.status !== RecordStatus.ACTIVE) throw new AppError(400, 'Assignee must be an active user');
+    const repo: Repository<any> = entityType === 'customer' ? AppDataSource.getRepository(Customer) : entityType === 'lead' ? AppDataSource.getRepository(Lead) : AppDataSource.getRepository(LoanApplication);
+    const assignmentField = entityType === 'lead' ? 'assignedToId' : 'assignedRmId';
+    const module = entityType === 'customer' ? 'customers' : entityType === 'lead' ? 'leads' : 'applications';
+    const entity = await repo.findOneBy({ id: recordId } as never);
+    if (!entity) throw new AppError(404, `${entityType} not found`);
+    const previous = (entity as unknown as Record<string, unknown>)[assignmentField];
+    (entity as unknown as Record<string, unknown>)[assignmentField] = userId;
+    await AppDataSource.transaction(async manager => {
+      await manager.getRepository(repo.target).save(entity as never);
+      await manager.getRepository(AuditLog).save({ userId: req.auth?.id, action: AuditAction.ASSIGN, module, entityType, entityId: recordId, oldValue: { assignedToId: previous }, newValue: { assignedToId: userId } });
+      if (entityType === 'customer' && (entity as Customer).intakeLeadId) {
+        const intakeLead = await manager.getRepository(Lead).findOneBy({ id: (entity as Customer).intakeLeadId! });
+        if (intakeLead) {
+          const previousLeadAssignee = intakeLead.assignedToId;
+          intakeLead.assignedToId = userId;
+          await manager.getRepository(Lead).save(intakeLead);
+          await manager.getRepository(AuditLog).save({ userId: req.auth?.id, action: AuditAction.ASSIGN, module: 'leads', entityType: 'Lead', entityId: intakeLead.id, oldValue: { assignedToId: previousLeadAssignee }, newValue: { assignedToId: userId, assignedWithCustomerId: recordId } });
+        }
+      }
+    });
+    res.json({ success: true, message: `${entityType} assigned successfully` });
+  } catch (error) { next(error); }
 };
 export const listRoles: RequestHandler = async (_req, res) => {
   const roles = await AppDataSource.getRepository(Role).find();

@@ -10,6 +10,7 @@ import { AppError } from '../middleware/error-handler';
 import { Agreement, Sanction } from '../entities/lifecycle.entities';
 import { ProductField } from '../entities/product-management.entities';
 import { applicationDetail, attachDocument, changeApplicationStatus, createApplication, createLoanQuery, editableApplicationStatuses, runApplicationEligibility, saveAgreement, saveCreditAssessment, saveSanction, updateLoanQuery, validateApplicationReferences, writeApplicationAudit, acceptSanction } from '../services/application.service';
+import { requireAccessibleApplication, requireAccessibleCustomer, requireAccessibleLead, scopeApplications, scopeCustomers, scopeLeads } from '../services/customer-ownership.service';
 
 const optionalUuid = z.preprocess(value => value === '' ? undefined : value, z.string().uuid().optional());
 const applicationInput = z.object({ customerId: z.string().uuid(), leadId: optionalUuid, productId: z.string().uuid(), lenderId: optionalUuid, assignedRmId: optionalUuid, requestedAmount: z.coerce.number().positive(), productDetails: z.record(z.unknown()).optional() });
@@ -18,10 +19,14 @@ const creditInput = z.object({ creditScore: z.coerce.number().int().min(300).max
 const queryInput = z.object({ lenderId: optionalUuid, assignedToId: optionalUuid, queryType: z.string().trim().min(1).max(100), description: z.string().trim().min(1).max(5000), priority: z.nativeEnum(Priority).default(Priority.MEDIUM), dueDate: z.coerce.date().optional() });
 const sanctionInput = z.object({ sanctionAmount: z.coerce.number().positive(), interestRate: z.coerce.number().min(0).max(100).optional(), tenureMonths: z.coerce.number().int().positive().max(600).optional(), emi: z.coerce.number().positive().optional(), sanctionDate: z.coerce.date(), conditions: z.string().trim().max(5000).optional() });
 
-export const referenceData: RequestHandler = async (_req, res, next) => { try {
+export const ensureApplicationAccess: RequestHandler = async (req, _res, next) => { try { if (!await requireAccessibleApplication(String(req.params.id), req.auth)) throw new AppError(403, 'You do not have access to this application'); next(); } catch (error) { next(error); } };
+
+export const referenceData: RequestHandler = async (req, res, next) => { try {
+  const customerQuery = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select(['customer.id', 'customer.businessId', 'customer.fullName', 'customer.mobile']).where('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }); scopeCustomers(customerQuery, req.auth);
+  const leadQuery = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoin('lead.customer', 'customer').select(['lead.id', 'lead.businessId', 'lead.customerId', 'lead.productId', 'lead.requiredAmount']); scopeLeads(leadQuery, req.auth);
   const [customers, leads, products, lenders, users] = await Promise.all([
-    AppDataSource.getRepository(Customer).createQueryBuilder('customer').select(['customer.id', 'customer.businessId', 'customer.fullName', 'customer.mobile']).where('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).orderBy('customer.fullName', 'ASC').getMany(),
-    AppDataSource.getRepository(Lead).find({ select: ['id', 'businessId', 'customerId', 'productId', 'requiredAmount'], order: { createdAt: 'DESC' } }),
+    customerQuery.orderBy('customer.fullName', 'ASC').getMany(),
+    leadQuery.orderBy('lead.createdAt', 'DESC').getMany(),
     AppDataSource.getRepository(LoanProduct).find({ where: { status: RecordStatus.ACTIVE }, select: ['id', 'name', 'code'] }),
     AppDataSource.getRepository(Lender).find({ where: { status: RecordStatus.ACTIVE }, select: ['id', 'name'] }),
     AppDataSource.getRepository(User).find({ where: { status: RecordStatus.ACTIVE }, select: ['id', 'firstName', 'lastName', 'email'] }),
@@ -38,20 +43,20 @@ export const productLenders: RequestHandler = async (req, res, next) => { try {
 
 export const listApplications: RequestHandler = async (req, res, next) => { try {
   const q = listInput.parse(req.query); const qb = AppDataSource.getRepository(LoanApplication).createQueryBuilder('application').leftJoinAndSelect('application.customer', 'customer').leftJoinAndSelect('application.lead', 'lead').leftJoinAndSelect('application.product', 'product').leftJoinAndSelect('application.lender', 'lender').leftJoinAndSelect('application.assignedRm', 'assignedRm');
-  if (q.search) qb.andWhere('(application.business_id LIKE :search OR customer.full_name LIKE :search OR customer.mobile LIKE :search)', { search: `%${q.search}%` });
+  scopeApplications(qb, req.auth); if (q.search) qb.andWhere('(application.business_id LIKE :search OR customer.full_name LIKE :search OR customer.mobile LIKE :search)', { search: `%${q.search}%` });
   for (const [column, value] of Object.entries({ 'application.status': q.status, 'application.customer_id': q.customerId, 'application.product_id': q.productId, 'application.lender_id': q.lenderId, 'application.assigned_rm_id': q.assignedRmId })) if (value) qb.andWhere(`${column} = :${column.replace('.', '_')}`, { [column.replace('.', '_')]: value });
   const [data, total] = await qb.orderBy('application.createdAt', 'DESC').skip((q.page - 1) * q.limit).take(q.limit).getManyAndCount();
   res.json({ success: true, data, pagination: { page: q.page, limit: q.limit, total, totalPages: Math.ceil(total / q.limit) } });
 } catch (error) { next(error); } };
 
-export const create: RequestHandler = async (req, res, next) => { try { const application = await createApplication(applicationInput.parse(req.body), req.auth?.id); res.status(201).json({ success: true, message: 'Loan application created successfully', data: application }); } catch (error) { next(error); } };
+export const create: RequestHandler = async (req, res, next) => { try { const input = applicationInput.parse(req.body); if (!await requireAccessibleCustomer(input.customerId, req.auth)) throw new AppError(403, 'You do not have access to this customer'); if (input.leadId && !await requireAccessibleLead(input.leadId, req.auth)) throw new AppError(403, 'You do not have access to this lead'); if (!req.auth?.permissions.includes('users.manage')) input.assignedRmId = req.auth?.id; const application = await createApplication(input, req.auth?.id); res.status(201).json({ success: true, message: 'Loan application created successfully', data: application }); } catch (error) { next(error); } };
 export const detail: RequestHandler = async (req, res, next) => { try { res.json({ success: true, data: await applicationDetail(String(req.params.id), Boolean(req.auth?.permissions.includes('audit.view'))) }); } catch (error) { next(error); } };
 export const update: RequestHandler = async (req, res, next) => { try {
-  const input = applicationInput.partial().parse(req.body); const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) });
+  const input = applicationInput.partial().parse(req.body); if (input.assignedRmId !== undefined && !req.auth?.permissions.includes('users.manage')) throw new AppError(403, 'You do not have permission to assign an application'); const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) });
   if (!application) throw new AppError(404, 'Loan application not found');
   if (!editableApplicationStatuses.has(application.status)) throw new AppError(400, 'Only draft applications can be edited');
   const candidate = { customerId: input.customerId ?? application.customerId, leadId: input.leadId ?? application.leadId, productId: input.productId ?? application.productId, lenderId: input.lenderId ?? application.lenderId, assignedRmId: input.assignedRmId ?? application.assignedRmId, requestedAmount: input.requestedAmount ?? Number(application.requestedAmount), productDetails: input.productDetails ?? application.productDetails };
-  await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, candidate); Object.assign(application, input, input.requestedAmount !== undefined ? { requestedAmount: input.requestedAmount.toFixed(2) } : {}); await manager.getRepository(LoanApplication).save(application); await writeApplicationAudit(manager, req.auth?.id, 'update' as never, application.id, { changedFields: Object.keys(input) }); });
+  if (!await requireAccessibleCustomer(candidate.customerId, req.auth)) throw new AppError(403, 'You do not have access to this customer'); if (candidate.leadId && !await requireAccessibleLead(candidate.leadId, req.auth)) throw new AppError(403, 'You do not have access to this lead'); await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, candidate); Object.assign(application, input, input.requestedAmount !== undefined ? { requestedAmount: input.requestedAmount.toFixed(2) } : {}); await manager.getRepository(LoanApplication).save(application); await writeApplicationAudit(manager, req.auth?.id, 'update' as never, application.id, { changedFields: Object.keys(input) }); });
   res.json({ success: true, message: 'Loan application updated successfully', data: application });
 } catch (error) { next(error); } };
 export const setStatus: RequestHandler = async (req, res, next) => { try { const status = z.object({ status: z.nativeEnum(ApplicationStatus) }).parse(req.body).status; const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); res.json({ success: true, data: await changeApplicationStatus(application, status, req.auth?.id) }); } catch (error) { next(error); } };

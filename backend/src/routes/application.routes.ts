@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import * as controller from '../controllers/application.controller';
-import { authenticate, requireAnyPermission, requirePermission } from '../middleware/auth.middleware';
+import { authenticate, denyEmployee, requireAnyPermission, requirePermission } from '../middleware/auth.middleware';
 
 export const applicationRouter = Router();
 applicationRouter.use(authenticate);
+applicationRouter.use(denyEmployee);
+applicationRouter.param('id', controller.ensureApplicationAccess);
 applicationRouter.get('/applications/reference-data', requireAnyPermission('applications.view', 'applications.create', 'applications.update'), controller.referenceData);
 applicationRouter.get('/applications/product-fields/:productId', requireAnyPermission('applications.create', 'applications.update'), controller.productFields);
 applicationRouter.get('/applications/product-lenders/:productId', requireAnyPermission('applications.create', 'applications.update'), controller.productLenders);

@@ -6,6 +6,7 @@ adminRouter.use(authenticate);
 adminRouter.get('/users', requirePermission('users.view'), controller.listUsers);
 adminRouter.post('/users', requirePermission('users.manage'), controller.createUser);
 adminRouter.put('/users/:id', requirePermission('users.manage'), controller.updateUser);
+adminRouter.post('/assignments', requirePermission('users.manage'), controller.assignRecord);
 adminRouter.get('/roles', requirePermission('roles.view'), controller.listRoles);
 adminRouter.post('/roles', requirePermission('roles.manage'), controller.createRole);
 adminRouter.put('/roles/:id', requirePermission('roles.manage'), controller.updateRole);

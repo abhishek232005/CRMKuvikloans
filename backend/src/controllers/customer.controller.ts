@@ -47,7 +47,10 @@ const leadSyncFields = ['preferredProductId', 'preferredLoanType', 'requestedLoa
 export const ensureCustomerAccess: RequestHandler = async (req, _res, next) => {
   try {
     const customer = await requireAccessibleCustomer(String(req.params.id), req.auth);
-    if (!customer) throw new AppError(404, 'Customer not found');
+    if (!customer) {
+      const exists = await AppDataSource.getRepository(Customer).existsBy({ id: String(req.params.id) });
+      throw new AppError(exists ? 403 : 404, exists ? 'You do not have access to this customer' : 'Customer not found');
+    }
     next();
   } catch (error) { next(error); }
 };
@@ -129,7 +132,7 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
     const { customer, lead } = await AppDataSource.transaction(async manager => {
       const customer = await manager.getRepository(Customer).save(manager.getRepository(Customer).create({
         ...fields, preferredProductId, ...financial, netReceipt: decimal(data.netReceipt), existingEmi: decimal(data.existingEmi), email: data.email?.toLowerCase(), panEncrypted: encryptField(pan) ?? undefined,
-        requestedLoanAmount: decimal(data.requestedLoanAmount), documentPending: data.documentPending ?? true,
+        requestedLoanAmount: decimal(data.requestedLoanAmount),
         lifecycleStatus: (lifecycleStatus as CustomerLifecycleStatus | undefined) ?? CustomerLifecycleStatus.ASSIGNED, createdByUserId: req.auth?.id,
         businessId: await nextBusinessId(manager, 'customer'),
       }));

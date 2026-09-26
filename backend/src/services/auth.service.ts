@@ -243,3 +243,15 @@ export async function resetPassword(token: string, password: string) {
   });
   await audit(reset.userId, AuditAction.UPDATE, "password_reset", reset.userId);
 }
+
+export async function changePassword(userId: string, currentPassword: string, newPassword: string) {
+  const users = AppDataSource.getRepository(User);
+  const user = await users.findOneBy({ id: userId });
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Current password is incorrect');
+  if (currentPassword === newPassword) throw new AppError(400, 'Choose a different password');
+  await AppDataSource.transaction(async manager => {
+    await manager.getRepository(User).update({ id: userId }, { passwordHash: await bcrypt.hash(newPassword, 12) });
+    await manager.getRepository(AuthSession).update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+  });
+  await audit(userId, AuditAction.UPDATE, 'password_change', userId);
+}

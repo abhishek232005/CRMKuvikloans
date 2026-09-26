@@ -1,22 +1,17 @@
-import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { Permission, Role, RolePermission, User, UserRole } from '../entities/access.entities';
-import { Customer } from '../entities/crm.entities';
+import { Customer, Lead } from '../entities/crm.entities';
+import { LoanApplication } from '../entities/lifecycle.entities';
 import { Notification } from '../entities/work-finance.entities';
 import type { AuthenticatedUser } from './auth.service';
+import { scopeApplications, scopeCustomers, scopeLeads } from './ownership-scope';
+export { scopeApplications, scopeCustomers, scopeLeads } from './ownership-scope';
 
 export type OwnershipPerson = {
   id: string;
   name: string;
   roles: string[];
 };
-
-export function scopeCustomers<T extends ObjectLiteral>(query: SelectQueryBuilder<T>, auth?: AuthenticatedUser) {
-  if (auth && !auth.permissions.includes('customers.view_all')) {
-    query.andWhere('(customer.created_by_user_id = :viewerId OR customer.assigned_rm_id = :viewerId)', { viewerId: auth.id });
-  }
-  return query;
-}
 
 export async function ownershipPeople(userIds: Array<string | undefined>) {
   const ids = [...new Set(userIds.filter((id): id is string => Boolean(id)))];
@@ -61,5 +56,17 @@ export async function notifyAuditViewersSafely(title: string, body: string) {
 export async function requireAccessibleCustomer(id: string, auth?: AuthenticatedUser) {
   const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').where('customer.id = :id', { id });
   scopeCustomers(query, auth);
+  return query.getOne();
+}
+
+export async function requireAccessibleLead(id: string, auth?: AuthenticatedUser) {
+  const query = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoin('lead.customer', 'customer').where('lead.id = :id', { id });
+  scopeLeads(query, auth);
+  return query.getOne();
+}
+
+export async function requireAccessibleApplication(id: string, auth?: AuthenticatedUser) {
+  const query = AppDataSource.getRepository(LoanApplication).createQueryBuilder('application').leftJoin('application.customer', 'customer').where('application.id = :id', { id });
+  scopeApplications(query, auth);
   return query.getOne();
 }
