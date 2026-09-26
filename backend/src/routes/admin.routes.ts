@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import * as controller from '../controllers/admin.controller';
-import { authenticate, requirePermission } from '../middleware/auth.middleware';
+import { authenticate, requirePermission, requireSuperAdmin } from '../middleware/auth.middleware';
 export const adminRouter = Router();
 adminRouter.use(authenticate);
 adminRouter.get('/users', requirePermission('users.view'), controller.listUsers);
 adminRouter.post('/users', requirePermission('users.manage'), controller.createUser);
+adminRouter.post('/users/verify-password', requireSuperAdmin, requirePermission('users.manage'), controller.verifyEmployeePassword);
+adminRouter.post('/users/change-password', requireSuperAdmin, requirePermission('users.manage'), controller.changeEmployeePassword);
 adminRouter.put('/users/:id', requirePermission('users.manage'), controller.updateUser);
 adminRouter.post('/assignments', requirePermission('users.manage'), controller.assignRecord);
 adminRouter.get('/roles', requirePermission('roles.view'), controller.listRoles);

@@ -52,6 +52,10 @@ function AdminModulesOnly() {
     ? <Navigate to="/customers" replace />
     : <Outlet />;
 }
+function AdminSettingsOnly() {
+  const { user } = useAuth();
+  return user?.roles.includes('super_admin') ? <Outlet /> : <Navigate to="/customers" replace />;
+}
 export default function App() {
   return (
     <AuthProvider>
@@ -86,7 +90,9 @@ export default function App() {
             <Route path="/users" element={<UsersPage />} />
             <Route path="/roles" element={<RolesPage />} />
             </Route>
-            <Route path="/settings" element={<SettingsPage />} />
+            <Route element={<AdminSettingsOnly />}>
+              <Route path="/settings" element={<SettingsPage />} />
+            </Route>
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

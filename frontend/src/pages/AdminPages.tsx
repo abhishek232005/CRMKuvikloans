@@ -11,7 +11,105 @@ type User = { id: string; firstName: string; lastName?: string | null; email: st
 const field = 'rounded border border-slate-300 p-2.5';
 const button = 'rounded bg-brand px-4 py-2 font-semibold text-white disabled:opacity-50';
 export function DashboardPage() { const { can } = useAuth(); return can('reports.view') ? <DashboardContent /> : <section className="space-y-4"><div><h1 className="text-2xl font-bold">Your workspace</h1><p className="mt-2 text-slate-600">Open your Customers, Leads or Applications to continue your work.</p></div><div className="flex flex-wrap gap-3">{can('customers.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/customers">Customers</Link>}{can('leads.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/leads">Leads</Link>}{can('applications.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/applications">Applications</Link>}</div></section>; }
-export function SettingsPage() { const { logout } = useAuth(); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); async function changePassword(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); setBusy(true); setError(''); setMessage(''); const form = new FormData(event.currentTarget); try { await api.post('/auth/change-password', { currentPassword: String(form.get('currentPassword')), newPassword: String(form.get('newPassword')) }); setMessage('Password changed. Please sign in with your new password.'); await logout(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } } return <div className="space-y-5"><div><h1 className="text-2xl font-bold">Settings</h1><p className="mt-3 text-slate-600">Organisation and notification settings will be expanded with the operational CRM modules.</p></div><section className="max-w-xl rounded border bg-white p-5"><h2 className="font-semibold">Change your password</h2><form onSubmit={changePassword} className="mt-3 space-y-3"><input required name="currentPassword" type="password" placeholder="Current password" className={`block w-full ${field}`}/><input required minLength={12} name="newPassword" type="password" placeholder="New password (12+ characters)" className={`block w-full ${field}`}/><button disabled={busy} className={button}>{busy ? 'Changing…' : 'Change password'}</button></form><ErrorNote error={error}/>{message && <p className="mt-3 text-sm text-green-700">{message}</p>}</section></div>; }
+export function SettingsPage() {
+  const { logout, user } = useAuth();
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const email = user?.email ?? '';
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
+  async function verifyPassword() {
+    setBusy(true); setError(''); setMessage(''); setVerified(false);
+    try {
+      await api.post('/auth/verify-password', { email, currentPassword });
+      setVerified(true);
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function changePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError(''); setMessage('');
+    if (newPassword.length < 12) { setError('New password must be at least 12 characters.'); return; }
+    if (newPassword !== confirmPassword) { setError('New password and confirmation do not match.'); return; }
+    setBusy(true);
+    try {
+      await api.post('/auth/change-password', { email, currentPassword, newPassword });
+      setMessage('Password changed. Please sign in with your new password.');
+      await logout();
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+
+  const invalidateVerification = () => { setVerified(false); setError(''); setMessage(''); setNewPassword(''); setConfirmPassword(''); };
+  return <div className="space-y-5">
+    <div><h1 className="text-2xl font-bold">Settings</h1><p className="mt-3 text-slate-600">Organisation and notification settings will be expanded with the operational CRM modules.</p></div>
+    <section className="w-full max-w-xl rounded border bg-white p-4 sm:p-5">
+      <h2 className="font-semibold">Change your password</h2>
+      <div className="mt-3 space-y-3">
+        <label className="block space-y-1"><span className="text-sm font-medium">Signed-in Admin Email</span><input required readOnly type="email" autoComplete="username" value={email} className={`block w-full bg-slate-50 ${field}`}/></label>
+        <label className="block space-y-1"><span className="text-sm font-medium">Current Password</span><input required type="password" autoComplete="current-password" value={currentPassword} onChange={event => { setCurrentPassword(event.target.value); invalidateVerification(); }} placeholder="Current password" className={`block w-full ${field}`}/></label>
+        {!verified && <button type="button" disabled={busy || !email || !currentPassword} onClick={() => void verifyPassword()} className={button}>{busy ? 'Verifying…' : 'Verify Password'}</button>}
+        {verified && <form onSubmit={changePassword} className="space-y-3">
+          <label className="block space-y-1"><span className="text-sm font-medium">New Password</span><input required minLength={12} autoComplete="new-password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} placeholder="New password (at least 12 characters)" className={`block w-full ${field}`}/></label>
+          <label className="block space-y-1"><span className="text-sm font-medium">Confirm New Password</span><input required minLength={12} autoComplete="new-password" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Confirm new password" className={`block w-full ${field}`}/></label>
+          <button disabled={busy || newPassword.length < 12} className={button}>{busy ? 'Changing…' : 'Change Password'}</button>
+        </form>}
+      </div>
+      <ErrorNote error={error}/>{message && <p className="mt-3 text-sm text-green-700">{message}</p>}
+    </section>
+    <EmployeePasswordManagement />
+  </div>;
+}
+
+function EmployeePasswordManagement() {
+  const [email, setEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  function resetVerification() { setVerified(false); setNewPassword(''); setConfirmPassword(''); setError(''); setMessage(''); }
+  async function verifyEmployee() {
+    setBusy(true); setError(''); setMessage(''); setVerified(false);
+    try { await api.post('/users/verify-password', { email, currentPassword }); setVerified(true); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  async function changePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError(''); setMessage('');
+    if (newPassword.length < 12) { setError('New password must be at least 12 characters.'); return; }
+    if (newPassword !== confirmPassword) { setError('New password and confirmation do not match.'); return; }
+    setBusy(true);
+    try {
+      await api.post('/users/change-password', { email, currentPassword, newPassword });
+      setMessage('Employee password changed. They can now sign in with the new password.');
+      setVerified(false); setCurrentPassword(''); setNewPassword(''); setConfirmPassword('');
+    } catch (cause) { setError(errorText(cause)); }
+    finally { setBusy(false); }
+  }
+  return <section className="w-full max-w-xl rounded border bg-white p-4 sm:p-5">
+    <h2 className="font-semibold">Change Employee Password</h2>
+    <p className="mt-1 text-sm text-slate-500">Verify the employee’s current credentials before setting a new password.</p>
+    <div className="mt-4 space-y-3">
+      <label className="block space-y-1"><span className="text-sm font-medium">Employee Email</span><input required type="email" autoComplete="off" value={email} onChange={event => { setEmail(event.target.value); resetVerification(); }} placeholder="Employee email" className={`block w-full ${field}`}/></label>
+      <label className="block space-y-1"><span className="text-sm font-medium">Employee Current Password</span><input required type="password" autoComplete="new-password" value={currentPassword} onChange={event => { setCurrentPassword(event.target.value); resetVerification(); }} placeholder="Current password" className={`block w-full ${field}`}/></label>
+      {!verified && <button type="button" disabled={busy || !email || !currentPassword} onClick={() => void verifyEmployee()} className={button}>{busy ? 'Verifying…' : 'Verify Employee'}</button>}
+      {verified && <form onSubmit={changePassword} className="space-y-3">
+        <label className="block space-y-1"><span className="text-sm font-medium">New Password</span><input required minLength={12} type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} placeholder="New password (at least 12 characters)" className={`block w-full ${field}`}/></label>
+        <label className="block space-y-1"><span className="text-sm font-medium">Confirm New Password</span><input required minLength={12} type="password" autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Confirm new password" className={`block w-full ${field}`}/></label>
+        <button disabled={busy || newPassword.length < 12} className={button}>{busy ? 'Changing…' : 'Change Password'}</button>
+      </form>}
+    </div>
+    <ErrorNote error={error}/>{message && <p className="mt-3 text-sm text-green-700">{message}</p>}
+  </section>;
+}
 function errorText(error: unknown) { const e = error as { response?: { data?: { message?: string } }; message?: string }; return e.response?.data?.message ?? e.message ?? 'Request failed. Please try again.'; }
 function ErrorNote({ error }: { error: unknown }) { return error ? <p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{errorText(error)}</p> : null; }
 

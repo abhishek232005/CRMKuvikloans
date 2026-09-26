@@ -194,6 +194,7 @@ export async function requestPasswordReset(email: string) {
     email: email.toLowerCase(),
   });
   if (!user || user.status !== RecordStatus.ACTIVE) return;
+  if (!await isSuperAdmin(user.id)) return;
   if (!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASSWORD || !env.SMTP_FROM)
     throw new AppError(503, "Password reset email is not configured yet");
   await AppDataSource.getRepository(PasswordResetToken).update(
@@ -226,6 +227,7 @@ export async function resetPassword(token: string, password: string) {
   );
   if (!reset || reset.expiresAt < new Date())
     throw new AppError(400, "Reset link is invalid or expired");
+  if (!await isSuperAdmin(reset.userId)) throw new AppError(403, 'Employee password resets must be performed by an admin');
   const passwordHash = await bcrypt.hash(password, 12);
   await AppDataSource.transaction(async (manager) => {
     await manager
@@ -244,14 +246,27 @@ export async function resetPassword(token: string, password: string) {
   await audit(reset.userId, AuditAction.UPDATE, "password_reset", reset.userId);
 }
 
-export async function changePassword(userId: string, currentPassword: string, newPassword: string) {
+async function isSuperAdmin(userId: string) {
+  const memberships = await AppDataSource.getRepository(UserRole).findBy({ userId });
+  if (!memberships.length) return false;
+  const roles = await AppDataSource.getRepository(Role).findBy({ id: In(memberships.map(item => item.roleId)), status: RecordStatus.ACTIVE });
+  return roles.some(role => role.code === 'super_admin');
+}
+
+export async function changePassword(userId: string, currentPassword: string, newPassword: string, email?: string) {
   const users = AppDataSource.getRepository(User);
   const user = await users.findOneBy({ id: userId });
-  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Current password is incorrect');
+  if (!user || (email !== undefined && user.email.toLowerCase() !== email.trim().toLowerCase()) || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Email or current password is incorrect');
   if (currentPassword === newPassword) throw new AppError(400, 'Choose a different password');
   await AppDataSource.transaction(async manager => {
     await manager.getRepository(User).update({ id: userId }, { passwordHash: await bcrypt.hash(newPassword, 12) });
     await manager.getRepository(AuthSession).update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
   });
   await audit(userId, AuditAction.UPDATE, 'password_change', userId);
+}
+
+export async function verifyCurrentPassword(userId: string, email: string, currentPassword: string) {
+  const user = await AppDataSource.getRepository(User).findOneBy({ id: userId });
+  if (!user || user.email.toLowerCase() !== email.trim().toLowerCase()) throw new AppError(400, 'Email must match the signed-in Admin account');
+  if (!(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Current password is incorrect');
 }

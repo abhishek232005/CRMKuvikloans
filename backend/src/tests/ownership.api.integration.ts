@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import bcrypt from 'bcrypt';
+import { createHash, randomBytes } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { app } from '../app';
 import { AppDataSource } from '../config/data-source';
@@ -9,7 +10,7 @@ import { Permission, Role, RolePermission, User, UserRole } from '../entities/ac
 import { Customer, Lead, LoanProduct } from '../entities/crm.entities';
 import { LoanApplication } from '../entities/lifecycle.entities';
 import { AuditLog } from '../entities/work-finance.entities';
-import { AuthSession } from '../entities/auth.entities';
+import { AuthSession, PasswordResetToken } from '../entities/auth.entities';
 import { In } from 'typeorm';
 import { requireTestDatabaseName } from './integration-db.guard';
 
@@ -26,7 +27,7 @@ async function run() {
   try {
     await new Promise<void>(resolve => server.once('listening', resolve));
     const role = await AppDataSource.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
-    const codes = ['customers.view', 'leads.view', 'applications.view'];
+    const codes = ['customers.view', 'leads.view', 'leads.update', 'applications.view'];
     const permissions = await AppDataSource.getRepository(Permission).findBy(codes.map(code => ({ code })));
     for (const permission of permissions) await AppDataSource.getRepository(RolePermission).insert({ roleId: role.id, permissionId: permission.id }).catch(() => undefined);
     const userRepo = AppDataSource.getRepository(User);
@@ -51,17 +52,65 @@ async function run() {
       const customersBody = await customersResponse.json() as { data: Customer[] }; assert.deepEqual(customersBody.data.map(row => row.id), [customerIds[i]]);
       const leadsResponse = await get('/leads?limit=100', user); assert.equal(leadsResponse.status, 200);
       const leadsBody = await leadsResponse.json() as { data: Lead[] }; assert.deepEqual(leadsBody.data.map(row => row.id), [leadIds[i]]);
-      const appsResponse = await get('/applications?limit=100', user); assert.equal(appsResponse.status, 200);
-      const appsBody = await appsResponse.json() as { data: LoanApplication[] }; assert.deepEqual(appsBody.data.map(row => row.id), [applicationIds[i]]);
+      const appsResponse = await get('/applications?limit=100', user); assert.equal(appsResponse.status, 403);
     }
     assert.equal((await get(`/customers/${customerIds[1]}`, employees[0])).status, 403);
     assert.equal((await get(`/leads/${leadIds[1]}`, employees[0])).status, 403);
     assert.equal((await get(`/applications/${applicationIds[1]}`, employees[0])).status, 403);
 
+    const employeeRequest = (user: User, path: string, method: string, body?: Record<string, unknown>) => fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token(user.id)}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const assignedEmployeeCustomers = await employeeRequest(employees[1], `/customers?limit=100&employeeUserId=${employees[1].id}`, 'GET');
+    assert.equal(assignedEmployeeCustomers.status, 200);
+    const assignedEmployeeBody = await assignedEmployeeCustomers.json() as { data: Customer[] };
+    assert.deepEqual(assignedEmployeeBody.data.map(row => row.id), [customerIds[1]]);
+    const leadUpdate = await employeeRequest(employees[0], `/leads/${leadIds[0]}`, 'PUT', { requiredAmount: 12000, status: LeadStatus.CONTACTED });
+    assert.equal(leadUpdate.status, 200);
+    const forbiddenLeadReassignment = await employeeRequest(employees[0], `/leads/${leadIds[0]}`, 'PUT', { assignedToId: employees[1].id });
+    assert.equal(forbiddenLeadReassignment.status, 403);
+
+    const employeeLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Initial-Password-123' }) });
+    assert.equal(employeeLogin.status, 200);
+    const employeeLoginBody = await employeeLogin.json() as { data: { accessToken: string } };
+    const verifyPassword = (email: string, currentPassword: string) => fetch(`${base}/auth/verify-password`, { method: 'POST', headers: { authorization: `Bearer ${employeeLoginBody.data.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ email, currentPassword }) });
+    assert.equal((await verifyPassword('wrong@test.local', 'Initial-Password-123')).status, 403);
+    assert.equal((await verifyPassword(employees[0].email, 'Initial-Password-123')).status, 403);
+    const employeePasswordChange = await fetch(`${base}/auth/change-password`, { method: 'POST', headers: { authorization: `Bearer ${employeeLoginBody.data.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, currentPassword: 'Initial-Password-123', newPassword: 'Employee-Verified-Password-789' }) });
+    assert.equal(employeePasswordChange.status, 403);
+    assert.equal((await employeeRequest(employees[0], '/users/verify-password', 'POST', { email: employees[0].email, currentPassword: 'Initial-Password-123' })).status, 403);
+    assert.equal((await employeeRequest(employees[0], '/users/change-password', 'POST', { email: employees[0].email, currentPassword: 'Initial-Password-123', newPassword: 'Employee-Verified-Password-789' })).status, 403);
+    const employeeResetToken = randomBytes(32).toString('base64url');
+    await AppDataSource.getRepository(PasswordResetToken).save({ userId: employees[0].id, tokenHash: createHash('sha256').update(employeeResetToken).digest('hex'), expiresAt: new Date(Date.now() + 60_000) });
+    const employeePasswordReset = await fetch(`${base}/auth/reset-password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: employeeResetToken, password: 'Employee-Verified-Password-789' }) });
+    assert.equal(employeePasswordReset.status, 403);
+
     const adminLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@test.local', password: 'Test-Password-Only-For-Tests' }) });
     assert.equal(adminLogin.status, 200);
     const adminBody = await adminLogin.json() as { data: { accessToken: string } };
     const adminRequest = (path: string, method: string, body?: Record<string, unknown>) => fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${adminBody.data.accessToken}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const adminVerifyPassword = await adminRequest('/auth/verify-password', 'POST', { email: 'admin@test.local', currentPassword: 'Test-Password-Only-For-Tests' });
+    assert.equal(adminVerifyPassword.status, 200);
+    const wrongEmployeePassword = await adminRequest('/users/verify-password', 'POST', { email: employees[0].email, currentPassword: 'Wrong-Password-123' });
+    assert.equal(wrongEmployeePassword.status, 400);
+    const validEmployeePassword = await adminRequest('/users/verify-password', 'POST', { email: employees[0].email, currentPassword: 'Initial-Password-123' });
+    assert.equal(validEmployeePassword.status, 200);
+    const newEmployeePassword = 'Admin-Changed-Employee-Password-789';
+    const rejectedEmployeeChange = await adminRequest('/users/change-password', 'POST', { email: employees[0].email, currentPassword: 'Wrong-Password-123', newPassword: newEmployeePassword });
+    assert.equal(rejectedEmployeeChange.status, 400);
+    const changedEmployeePassword = await adminRequest('/users/change-password', 'POST', { email: employees[0].email, currentPassword: 'Initial-Password-123', newPassword: newEmployeePassword });
+    assert.equal(changedEmployeePassword.status, 200);
+    const employeePasswordHash = (await userRepo.findOneByOrFail({ id: employees[0].id })).passwordHash;
+    assert.match(employeePasswordHash, /^\$2[aby]\$/);
+    assert.equal(await bcrypt.compare(newEmployeePassword, employeePasswordHash), true);
+    assert.notEqual(employeePasswordHash, newEmployeePassword);
+    const employeeNewPasswordLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: newEmployeePassword }) });
+    assert.equal(employeeNewPasswordLogin.status, 200);
+    const employeeNewPasswordBody = await employeeNewPasswordLogin.json() as { data: { accessToken: string } };
+    const employeeNewPasswordCookie = employeeNewPasswordLogin.headers.get('set-cookie')?.split(';')[0];
+    assert.ok(employeeNewPasswordCookie);
+    const employeeLogoutAfterChange = await fetch(`${base}/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${employeeNewPasswordBody.data.accessToken}`, cookie: employeeNewPasswordCookie } });
+    assert.equal(employeeLogoutAfterChange.status, 200);
+    assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: newEmployeePassword }) })).status, 200);
+    assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Initial-Password-123' }) })).status, 401);
     const assignedCustomer = await adminRequest('/assignments', 'POST', { entityType: 'customer', recordId: customerIds[0], userId: employees[1].id }); assert.equal(assignedCustomer.status, 200);
     const assignedLead = await adminRequest('/assignments', 'POST', { entityType: 'lead', recordId: leadIds[1], userId: employees[0].id }); assert.equal(assignedLead.status, 200);
     const assignedApplication = await adminRequest('/assignments', 'POST', { entityType: 'application', recordId: applicationIds[1], userId: employees[0].id }); assert.equal(assignedApplication.status, 200);
@@ -71,8 +120,7 @@ async function run() {
     assert.ok(reassignedCustomersBody.data.some(row => row.id === customerIds[0]));
     const reassignedLeads = await get('/leads?limit=100', employees[0]); const reassignedLeadsBody = await reassignedLeads.json() as { data: Lead[] };
     assert.ok(reassignedLeadsBody.data.some(row => row.id === leadIds[1]));
-    const reassignedApps = await get('/applications?limit=100', employees[0]); const reassignedAppsBody = await reassignedApps.json() as { data: LoanApplication[] };
-    assert.ok(reassignedAppsBody.data.some(row => row.id === applicationIds[1]));
+    assert.equal((await get('/applications?limit=100', employees[0])).status, 403);
     const customerAfterAssignment = await AppDataSource.getRepository(Customer).findOneByOrFail({ id: customerIds[0] });
     assert.equal(customerAfterAssignment.intakeLeadId, leadIds[0]);
 
@@ -82,10 +130,14 @@ async function run() {
     const reassignedInactiveData = await adminRequest('/assignments', 'POST', { entityType: 'customer', recordId: customerIds[1], userId: employees[0].id }); assert.equal(reassignedInactiveData.status, 200);
 
     const reset = await adminRequest(`/users/${employees[0].id}`, 'PUT', { password: 'Admin-Reset-Password-123' }); assert.equal(reset.status, 200);
+    const resetHash = (await userRepo.findOneByOrFail({ id: employees[0].id })).passwordHash;
+    assert.match(resetHash, /^\$2[aby]\$/);
+    assert.equal(await bcrypt.compare('Admin-Reset-Password-123', resetHash), true);
     const resetLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Admin-Reset-Password-123' }) }); assert.equal(resetLogin.status, 200);
     const resetLoginBody = await resetLogin.json() as { data: { accessToken: string } };
-    const changed = await fetch(`${base}/auth/change-password`, { method: 'POST', headers: { authorization: `Bearer ${resetLoginBody.data.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ currentPassword: 'Admin-Reset-Password-123', newPassword: 'Employee-Changed-Password-456' }) }); assert.equal(changed.status, 200);
-    const changedLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Employee-Changed-Password-456' }) }); assert.equal(changedLogin.status, 200);
+    const employeeSelfChange = await fetch(`${base}/auth/change-password`, { method: 'POST', headers: { authorization: `Bearer ${resetLoginBody.data.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ currentPassword: 'Admin-Reset-Password-123', newPassword: 'Employee-Changed-Password-456' }) }); assert.equal(employeeSelfChange.status, 403);
+    const previouslyAdminChangedPasswordLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: newEmployeePassword }) }); assert.equal(previouslyAdminChangedPasswordLogin.status, 401);
+    const oldEmployeePasswordLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Initial-Password-123' }) }); assert.equal(oldEmployeePasswordLogin.status, 401);
     const duplicate = await adminRequest('/users', 'POST', { email: employees[0].email, firstName: 'Duplicate', password: 'Duplicate-Password-123', roleIds: [role.id] }); assert.equal(duplicate.status, 409);
     console.info('CRM ownership API integration checks passed.');
   } finally {
@@ -95,7 +147,9 @@ async function run() {
     if (leadIds.length) await AppDataSource.getRepository(Lead).delete(leadIds);
     if (customerIds.length) await AppDataSource.getRepository(Customer).delete(customerIds);
     if (userIds.length) {
+      await AppDataSource.getRepository(PasswordResetToken).delete(userIds.map(userId => ({ userId })));
       await AppDataSource.getRepository(AuditLog).delete({ entityId: In([...customerIds, ...leadIds, ...applicationIds]) });
+      await AppDataSource.getRepository(AuditLog).delete(userIds.map(entityId => ({ entityId })));
       await AppDataSource.getRepository(AuditLog).delete(userIds.map(userId => ({ userId })));
       await AppDataSource.getRepository(AuthSession).delete(userIds.map(userId => ({ userId })));
       await AppDataSource.getRepository(UserRole).delete(userIds.map(userId => ({ userId })));

@@ -51,3 +51,8 @@ export const denyEmployee: RequestHandler = (req, _res, next) => {
     return next(new AppError(403, "This module is not available to employees"));
   next();
 };
+
+export const requireSuperAdmin: RequestHandler = (req, _res, next) => {
+  if (!req.auth?.roles.includes('super_admin')) return next(new AppError(403, 'Admin access is required'));
+  next();
+};

@@ -87,6 +87,7 @@ export const createUser: RequestHandler = async (req, res, next) => {
 export const updateUser: RequestHandler = async (req, res, next) => {
   try {
     const data = userInput.partial().parse(req.body);
+    if (data.password && !req.auth?.roles.includes('super_admin')) throw new AppError(403, 'Only an admin can reset an employee password');
     const repository = AppDataSource.getRepository(User);
     const user = await repository.findOneBy({ id: String(req.params.id) });
     if (!user) throw new AppError(404, "User not found");
@@ -115,6 +116,39 @@ export const updateUser: RequestHandler = async (req, res, next) => {
     next(error);
   }
 };
+const employeePasswordInput = z.object({ email: z.string().email(), currentPassword: z.string().min(1) });
+async function employeeWithValidPassword(email: string, currentPassword: string) {
+  const user = await AppDataSource.getRepository(User).findOneBy({ email: email.trim().toLowerCase(), status: RecordStatus.ACTIVE });
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Employee email or current password is incorrect');
+  const memberships = await AppDataSource.getRepository(UserRole).findBy({ userId: user.id });
+  const roles = memberships.length ? await AppDataSource.getRepository(Role).findBy({ id: In(memberships.map(item => item.roleId)), status: RecordStatus.ACTIVE }) : [];
+  if (roles.some(role => role.code === 'super_admin')) throw new AppError(400, 'Select an employee account');
+  return user;
+}
+
+export const verifyEmployeePassword: RequestHandler = async (req, res, next) => {
+  try {
+    const { email, currentPassword } = employeePasswordInput.parse(req.body);
+    await employeeWithValidPassword(email, currentPassword);
+    res.json({ success: true, message: 'Employee verified.' });
+  } catch (error) { next(error); }
+};
+
+export const changeEmployeePassword: RequestHandler = async (req, res, next) => {
+  try {
+    const { email, currentPassword, newPassword } = employeePasswordInput.extend({ newPassword: z.string().min(12) }).parse(req.body);
+    const employee = await employeeWithValidPassword(email, currentPassword);
+    if (await bcrypt.compare(newPassword, employee.passwordHash)) throw new AppError(400, 'Choose a different password');
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await AppDataSource.transaction(async manager => {
+      await manager.getRepository(User).update({ id: employee.id }, { passwordHash });
+      await manager.getRepository(AuthSession).update({ userId: employee.id, revokedAt: IsNull() }, { revokedAt: new Date() });
+    });
+    await AppDataSource.getRepository(AuditLog).save({ userId: req.auth?.id, action: AuditAction.UPDATE, module: 'users', entityType: 'User', entityId: employee.id, newValue: { passwordChangedByAdmin: true } });
+    res.json({ success: true, message: 'Employee password changed successfully.' });
+  } catch (error) { next(error); }
+};
+
 export const assignRecord: RequestHandler = async (req, res, next) => {
   try {
     const { userId, entityType, recordId } = z.object({ userId: z.string().uuid(), entityType: z.enum(['customer', 'lead', 'application']), recordId: z.string().uuid() }).parse(req.body);
