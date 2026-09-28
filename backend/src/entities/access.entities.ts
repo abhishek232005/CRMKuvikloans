@@ -77,9 +77,18 @@ export class Team extends SoftDeleteEntity {
   })
   branchId?: string;
 
+  @Index()
+  @Column({ name: "manager_user_id", type: "char", length: 36, nullable: true })
+  managerUserId?: string;
+
   @ManyToOne(() => Branch)
   @JoinColumn({ name: "branch_id" })
   branch?: Branch;
+
+  @ManyToOne(() => User)
+  @JoinColumn({ name: "manager_user_id" })
+  /** Kept as any to avoid decorator metadata evaluating User before its declaration. */
+  manager?: any;
 }
 
 @Entity("users")

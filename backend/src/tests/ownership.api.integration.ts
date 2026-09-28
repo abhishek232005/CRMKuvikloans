@@ -83,6 +83,26 @@ async function run() {
     const employeePasswordReset = await fetch(`${base}/auth/reset-password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: employeeResetToken, password: 'Employee-Verified-Password-789' }) });
     assert.equal(employeePasswordReset.status, 403);
 
+    const masterRole = await AppDataSource.getRepository(Role).findOneBy({ code: 'master_admin' }) ?? await AppDataSource.getRepository(Role).save({ code: 'master_admin', name: 'Master Admin', status: RecordStatus.ACTIVE });
+    const masterPassword = 'Master-Initial-Password-123';
+    const master = await userRepo.save({ email: `${prefix}-master@test.local`, firstName: 'Master', passwordHash: await bcrypt.hash(masterPassword, 12), status: RecordStatus.ACTIVE });
+    userIds.push(master.id);
+    await AppDataSource.getRepository(UserRole).insert({ userId: master.id, roleId: masterRole.id });
+    const masterLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: master.email, password: masterPassword }) });
+    assert.equal(masterLogin.status, 200);
+    const masterToken = (await masterLogin.json() as { data: { accessToken: string } }).data.accessToken;
+    const masterRequest = (path: string, body: Record<string, unknown>) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: `Bearer ${masterToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await masterRequest('/auth/verify-password', { email: master.email, currentPassword: masterPassword })).status, 200);
+    const masterNewEmail = `${prefix}-master-new@test.local`;
+    const masterNewPassword = 'Master-New-Password-456';
+    assert.equal((await masterRequest('/auth/change-password', { email: master.email, currentPassword: masterPassword, newEmail: masterNewEmail, newPassword: masterNewPassword })).status, 200);
+    const updatedMaster = await userRepo.findOneByOrFail({ id: master.id });
+    assert.equal(updatedMaster.email, masterNewEmail);
+    assert.match(updatedMaster.passwordHash, /^\$2[aby]\$/);
+    assert.equal(await bcrypt.compare(masterNewPassword, updatedMaster.passwordHash), true);
+    assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: master.email, password: masterPassword }) })).status, 401);
+    assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: masterNewEmail, password: masterNewPassword }) })).status, 200);
+
     const adminLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@test.local', password: 'Test-Password-Only-For-Tests' }) });
     assert.equal(adminLogin.status, 200);
     const adminBody = await adminLogin.json() as { data: { accessToken: string } };

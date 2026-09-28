@@ -53,6 +53,6 @@ export const denyEmployee: RequestHandler = (req, _res, next) => {
 };
 
 export const requireSuperAdmin: RequestHandler = (req, _res, next) => {
-  if (!req.auth?.roles.includes('super_admin')) return next(new AppError(403, 'Admin access is required'));
+  if (!req.auth?.roles.some(role => ['super_admin', 'master_admin'].includes(role))) return next(new AppError(403, 'Admin access is required'));
   next();
 };

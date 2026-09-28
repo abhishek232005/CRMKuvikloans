@@ -119,6 +119,8 @@ crmRouter.get(
   controller.ensureLeadAccess,
   controller.getLead,
 );
+crmRouter.get("/leads/:id/shareable-employees", requirePermission("leads.share"), controller.ensureLeadAccess, controller.listShareableEmployees);
+crmRouter.post("/leads/:id/shares", requirePermission("leads.share"), controller.ensureLeadAccess, controller.shareLead);
 crmRouter.put(
   "/leads/:id",
   requirePermission("leads.update"),

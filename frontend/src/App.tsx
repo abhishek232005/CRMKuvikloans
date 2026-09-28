@@ -48,13 +48,13 @@ function Protected() {
 }
 function AdminModulesOnly() {
   const { user } = useAuth();
-  return user?.roles.includes("sales_executive") && !user.roles.includes("super_admin")
+  return user?.roles.includes("sales_executive") && !user.roles.some(role => ['super_admin', 'master_admin'].includes(role))
     ? <Navigate to="/customers" replace />
     : <Outlet />;
 }
 function AdminSettingsOnly() {
   const { user } = useAuth();
-  return user?.roles.includes('super_admin') ? <Outlet /> : <Navigate to="/customers" replace />;
+  return user?.roles.some(role => ['super_admin', 'master_admin'].includes(role)) ? <Outlet /> : <Navigate to="/customers" replace />;
 }
 export default function App() {
   return (

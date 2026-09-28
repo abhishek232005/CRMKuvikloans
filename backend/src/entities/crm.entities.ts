@@ -107,3 +107,15 @@ export class ProductPolicy extends SoftDeleteEntity { @Column({ name: 'lender_pr
 
 @Entity('leads')
 export class Lead extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Index() @Column({ name: 'customer_id', type: 'char', length: 36, nullable: true }) customerId?: string; @Column({ name: 'source_id', type: 'char', length: 36, nullable: true }) sourceId?: string; @Column({ name: 'campaign_id', type: 'char', length: 36, nullable: true }) campaignId?: string; @Column({ name: 'product_id', type: 'char', length: 36, nullable: true }) productId?: string | null; @Index() @Column({ name: 'assigned_to_id', type: 'char', length: 36, nullable: true }) assignedToId?: string; @Index() @Column({ type: 'enum', enum: LeadStatus, default: LeadStatus.NEW }) status!: LeadStatus; @Column({ name: 'required_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) requiredAmount?: string; @Column({ type: 'json', nullable: true }) snapshot?: Record<string, unknown>; @ManyToOne(() => Customer) @JoinColumn({ name: 'customer_id' }) customer?: Customer; @ManyToOne(() => LeadSource) @JoinColumn({ name: 'source_id' }) source?: LeadSource; @ManyToOne(() => Campaign) @JoinColumn({ name: 'campaign_id' }) campaign?: Campaign; @ManyToOne(() => LoanProduct) @JoinColumn({ name: 'product_id' }) product?: LoanProduct; @ManyToOne(() => User) @JoinColumn({ name: 'assigned_to_id' }) assignedTo?: User; }
+
+/** Immutable access grant: it never changes ownership or assignment of the Lead. */
+@Entity('lead_shares')
+@Unique(['leadId', 'sharedToId'])
+export class LeadShare extends SoftDeleteEntity {
+  @Index() @Column({ name: 'lead_id', type: 'char', length: 36 }) leadId!: string;
+  @Index() @Column({ name: 'shared_by_id', type: 'char', length: 36 }) sharedById!: string;
+  @Index() @Column({ name: 'shared_to_id', type: 'char', length: 36 }) sharedToId!: string;
+  @ManyToOne(() => Lead) @JoinColumn({ name: 'lead_id' }) lead!: Lead;
+  @ManyToOne(() => User) @JoinColumn({ name: 'shared_by_id' }) sharedBy!: User;
+  @ManyToOne(() => User) @JoinColumn({ name: 'shared_to_id' }) sharedTo!: User;
+}

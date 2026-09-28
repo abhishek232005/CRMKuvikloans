@@ -13,12 +13,14 @@ const button = 'rounded bg-brand px-4 py-2 font-semibold text-white disabled:opa
 export function DashboardPage() { const { can } = useAuth(); return can('reports.view') ? <DashboardContent /> : <section className="space-y-4"><div><h1 className="text-2xl font-bold">Your workspace</h1><p className="mt-2 text-slate-600">Open your Customers, Leads or Applications to continue your work.</p></div><div className="flex flex-wrap gap-3">{can('customers.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/customers">Customers</Link>}{can('leads.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/leads">Leads</Link>}{can('applications.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/applications">Applications</Link>}</div></section>; }
 export function SettingsPage() {
   const { logout, user } = useAuth();
+  const isMasterAdmin = Boolean(user?.roles.includes('master_admin'));
   const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const email = user?.email ?? '';
   const [currentPassword, setCurrentPassword] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -33,30 +35,34 @@ export function SettingsPage() {
 
   async function changePassword(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setMessage('');
-    if (newPassword.length < 12) { setError('New password must be at least 12 characters.'); return; }
-    if (newPassword !== confirmPassword) { setError('New password and confirmation do not match.'); return; }
+    const normalizedNewEmail = newEmail.trim().toLowerCase();
+    if (!normalizedNewEmail && !newPassword) { setError('Provide a new email or password.'); return; }
+    if (normalizedNewEmail === email.toLowerCase()) { setError('Choose a different email.'); return; }
+    if (newPassword && newPassword.length < 12) { setError('New password must be at least 12 characters.'); return; }
+    if (newPassword && newPassword !== confirmPassword) { setError('New password and confirmation do not match.'); return; }
     setBusy(true);
     try {
-      await api.post('/auth/change-password', { email, currentPassword, newPassword });
-      setMessage('Password changed. Please sign in with your new password.');
+      await api.post('/auth/change-password', { email, currentPassword, ...(normalizedNewEmail ? { newEmail: normalizedNewEmail } : {}), ...(newPassword ? { newPassword } : {}) });
+      setMessage('Credentials changed. Please sign in with your new credentials.');
       await logout();
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
 
-  const invalidateVerification = () => { setVerified(false); setError(''); setMessage(''); setNewPassword(''); setConfirmPassword(''); };
+  const invalidateVerification = () => { setVerified(false); setError(''); setMessage(''); setNewEmail(''); setNewPassword(''); setConfirmPassword(''); };
   return <div className="space-y-5">
     <div><h1 className="text-2xl font-bold">Settings</h1><p className="mt-3 text-slate-600">Organisation and notification settings will be expanded with the operational CRM modules.</p></div>
     <section className="w-full max-w-xl rounded border bg-white p-4 sm:p-5">
-      <h2 className="font-semibold">Change your password</h2>
+      <h2 className="font-semibold">{isMasterAdmin ? 'Change Master Admin Password' : 'Change Super Admin Password'}</h2>
       <div className="mt-3 space-y-3">
         <label className="block space-y-1"><span className="text-sm font-medium">Signed-in Admin Email</span><input required readOnly type="email" autoComplete="username" value={email} className={`block w-full bg-slate-50 ${field}`}/></label>
         <label className="block space-y-1"><span className="text-sm font-medium">Current Password</span><input required type="password" autoComplete="current-password" value={currentPassword} onChange={event => { setCurrentPassword(event.target.value); invalidateVerification(); }} placeholder="Current password" className={`block w-full ${field}`}/></label>
         {!verified && <button type="button" disabled={busy || !email || !currentPassword} onClick={() => void verifyPassword()} className={button}>{busy ? 'Verifying…' : 'Verify Password'}</button>}
         {verified && <form onSubmit={changePassword} className="space-y-3">
-          <label className="block space-y-1"><span className="text-sm font-medium">New Password</span><input required minLength={12} autoComplete="new-password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} placeholder="New password (at least 12 characters)" className={`block w-full ${field}`}/></label>
-          <label className="block space-y-1"><span className="text-sm font-medium">Confirm New Password</span><input required minLength={12} autoComplete="new-password" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Confirm new password" className={`block w-full ${field}`}/></label>
-          <button disabled={busy || newPassword.length < 12} className={button}>{busy ? 'Changing…' : 'Change Password'}</button>
+          <label className="block space-y-1"><span className="text-sm font-medium">New Email</span><input type="email" autoComplete="email" value={newEmail} onChange={event => setNewEmail(event.target.value)} placeholder="New sign-in email" className={`block w-full ${field}`}/></label>
+          <label className="block space-y-1"><span className="text-sm font-medium">New Password</span><input minLength={12} autoComplete="new-password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} placeholder="New password (at least 12 characters)" className={`block w-full ${field}`}/></label>
+          <label className="block space-y-1"><span className="text-sm font-medium">Confirm New Password</span><input minLength={12} autoComplete="new-password" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Confirm new password" className={`block w-full ${field}`}/></label>
+          <button disabled={busy || (!newEmail.trim() && !newPassword)} className={button}>{busy ? 'Changing…' : 'Save Credentials'}</button>
         </form>}
       </div>
       <ErrorNote error={error}/>{message && <p className="mt-3 text-sm text-green-700">{message}</p>}

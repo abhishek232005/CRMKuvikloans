@@ -253,16 +253,25 @@ async function isSuperAdmin(userId: string) {
   return roles.some(role => role.code === 'super_admin');
 }
 
-export async function changePassword(userId: string, currentPassword: string, newPassword: string, email?: string) {
+export async function changePassword(userId: string, currentPassword: string, input: { email: string; newEmail?: string; newPassword?: string }) {
   const users = AppDataSource.getRepository(User);
   const user = await users.findOneBy({ id: userId });
-  if (!user || (email !== undefined && user.email.toLowerCase() !== email.trim().toLowerCase()) || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Email or current password is incorrect');
-  if (currentPassword === newPassword) throw new AppError(400, 'Choose a different password');
+  if (!user || user.email.toLowerCase() !== input.email.trim().toLowerCase() || !(await bcrypt.compare(currentPassword, user.passwordHash))) throw new AppError(400, 'Email or current password is incorrect');
+  const newEmail = input.newEmail?.trim().toLowerCase();
+  if (newEmail === user.email.toLowerCase()) throw new AppError(400, 'Choose a different email');
+  if (input.newPassword && currentPassword === input.newPassword) throw new AppError(400, 'Choose a different password');
   await AppDataSource.transaction(async manager => {
-    await manager.getRepository(User).update({ id: userId }, { passwordHash: await bcrypt.hash(newPassword, 12) });
+    if (newEmail) {
+      const emailInUse = await manager.getRepository(User).createQueryBuilder('user').where('LOWER(user.email) = :email', { email: newEmail }).andWhere('user.id != :userId', { userId }).getExists();
+      if (emailInUse) throw new AppError(409, 'Email is already in use');
+    }
+    await manager.getRepository(User).update({ id: userId }, {
+      ...(newEmail ? { email: newEmail } : {}),
+      ...(input.newPassword ? { passwordHash: await bcrypt.hash(input.newPassword, 12) } : {}),
+    });
     await manager.getRepository(AuthSession).update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
   });
-  await audit(userId, AuditAction.UPDATE, 'password_change', userId);
+  await audit(userId, AuditAction.UPDATE, 'credentials_change', userId);
 }
 
 export async function verifyCurrentPassword(userId: string, email: string, currentPassword: string) {

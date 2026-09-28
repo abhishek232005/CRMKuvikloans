@@ -10,7 +10,7 @@ import { DocumentChecklist } from '../entities/lifecycle.entities';
 import { In } from 'typeorm';
 
 const roles = ['super_admin', 'business_head', 'sales_manager', 'sales_executive', 'credit_operations', 'legal_technical', 'accounts', 'channel_partner'];
-const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.view_all', 'leads.create', 'leads.update', 'leads.assign', 'applications.view', 'applications.view_all', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
+const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.view_all', 'leads.create', 'leads.update', 'leads.assign', 'leads.share', 'applications.view', 'applications.view_all', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'audit.view'];
 const employees = [
   ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@gmail.com'], ['Fardeen', 'Khan', 'fardeen@gamil.com'], ['Jyoti', '', 'jyoti@gmail.com'], ['Divya', '', 'divya@gmail.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@gmail.com'],
 ] as const;
@@ -34,7 +34,7 @@ async function seed() {
     const admin = await manager.getRepository(User).findOneByOrFail({ email: env.SEED_ADMIN_EMAIL });
     await manager.createQueryBuilder().insert().into(UserRole).values({ userId: admin.id, roleId: adminRole.id }).orIgnore().execute();
     const employeeRole = await manager.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
-    const employeePermissionCodes = ['customers.view', 'customers.create', 'customers.update', 'leads.view', 'leads.create', 'leads.update', 'applications.view', 'applications.create', 'applications.update', 'documents.view', 'documents.upload'];
+    const employeePermissionCodes = ['customers.view', 'customers.create', 'customers.update', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view', 'applications.create', 'applications.update', 'documents.view', 'documents.upload'];
     const employeePermissions = await manager.getRepository(Permission).findBy({ code: In(employeePermissionCodes) });
     for (const permission of employeePermissions) await manager.createQueryBuilder().insert().into(RolePermission).values({ roleId: employeeRole.id, permissionId: permission.id }).orIgnore().execute();
     for (const [firstName, lastName, email] of employees) {

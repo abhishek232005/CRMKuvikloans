@@ -75,9 +75,14 @@ export const resetPassword: RequestHandler = async (req, res, next) => {
 };
 export const changePassword: RequestHandler = async (req, res, next) => {
   try {
-    const { email, currentPassword, newPassword } = z.object({ email: z.string().email().optional(), currentPassword: z.string().min(1), newPassword: z.string().min(12) }).parse(req.body);
-    await auth.changePassword(req.auth!.id, currentPassword, newPassword, email);
-    res.json({ success: true, message: 'Password changed. Sign in again.' });
+    const { email, currentPassword, newEmail, newPassword } = z.object({
+      email: z.string().email(),
+      currentPassword: z.string().min(1),
+      newEmail: z.string().email().optional(),
+      newPassword: z.string().min(12).optional(),
+    }).refine(data => Boolean(data.newEmail || data.newPassword), { message: 'Provide a new email or password.' }).parse(req.body);
+    await auth.changePassword(req.auth!.id, currentPassword, { email, newEmail, newPassword });
+    res.json({ success: true, message: 'Credentials changed. Sign in again.' });
   } catch (error) { next(error); }
 };
 export const verifyPassword: RequestHandler = async (req, res, next) => {

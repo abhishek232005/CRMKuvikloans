@@ -11,7 +11,8 @@
     "migration:run": "typeorm-ts-node-commonjs migration:run -d src/config/data-source.ts",
     "seed": "ts-node --transpile-only src/seeds/index.ts",
     "seed:employees": "ts-node --transpile-only src/seeds/employees.ts",
-    "test:ownership-integration": "node src/tests/run-ownership-api-integration.cjs"
+    "test:ownership-integration": "node src/tests/run-ownership-api-integration.cjs",
+    "test:master-admin-settings-integration": "node src/tests/run-master-admin-settings-integration.cjs"
   },
   "dependencies": {
     "@types/multer": "^2.2.0",
