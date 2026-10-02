@@ -39,6 +39,29 @@ describe('Customer intake form', () => {
     expect(payload).toHaveProperty('channelName', 'Referral');
   });
 
+  it('accepts Channel (Connected) as the selected lead source and requires its channel name', () => {
+    const values = customerFormValues({
+      fullName: 'Customer QA', mobile: '9876543210', employmentType: 'Salary',
+      requestedLoanAmount: '200000', preferredLoanType: 'Personal Loan',
+      followUpType: 'Documents', currentStatus: 'Documents Pending', leadSourceType: 'Connected',
+    });
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('leadSourceType');
+    expect(validateCustomerForm(values, false)).toHaveProperty('channelName');
+    values.channelName = 'Referral';
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('leadSourceType');
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('channelName');
+    expect(customerPayload(values, false)).toMatchObject({ leadSourceType: 'Connected', channelName: 'Referral' });
+  });
+
+  it('keeps Online source and dependent custom source validation intact', () => {
+    const values = customerFormValues({ leadSourceType: 'Online', onlineSourceName: 'Other' });
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('leadSourceType');
+    expect(validateCustomerForm(values, false)).toHaveProperty('onlineSourceOther');
+    values.onlineSourceOther = 'Campaign';
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('onlineSourceName');
+    expect(validateCustomerForm(values, false)).not.toHaveProperty('onlineSourceOther');
+  });
+
   it('maps professional-only financial fields without exposing removed fields', () => {
     const values = customerFormValues({ employmentType: 'Professional', professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000, lifecycleStatus: 'REJECTED' });
     const payload = customerPayload(values, true);

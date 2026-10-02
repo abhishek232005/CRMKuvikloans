@@ -8,7 +8,10 @@ describe('Customer employment validation', () => {
     expect(customerCreateInput.safeParse(valid).success).toBe(true);
     expect(customerCreateInput.safeParse({ ...valid, mobile: '12345678901' }).success).toBe(false);
     expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Connected', employeeName: undefined, channelName: 'Friend' }).success).toBe(true);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Connected', employeeName: undefined, channelName: '   ' }).success).toBe(false);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Connected', employeeName: undefined, channelName: undefined }).success).toBe(false);
     expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Online', employeeName: undefined }).success).toBe(false);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Online', employeeName: undefined, onlineSourceName: 'Google' }).success).toBe(true);
   });
 
   it('validates workflow status against the selected follow-up type on create and update', () => {

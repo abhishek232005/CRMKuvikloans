@@ -149,7 +149,7 @@ export function customerFormValues(
     values.employeeNameOther = values.employeeName;
     values.employeeName = "Other";
   }
-  const onlineChoices = ["Website", "WhatsApp", "Google", "Branch", "DSA"];
+  const onlineChoices = ["Website", "WhatsApp", "Google", "Branch", "DSA", "Other"];
   if (
     values.leadSourceType === "Online" &&
     values.onlineSourceName &&
@@ -192,13 +192,14 @@ export function validateCustomerForm(
       errors.preferredLoanType = "Select a valid loan type.";
     if (!values.followUpType || !(values.followUpType in followUpStatuses)) errors.followUpType = "Select a follow-up type.";
     if (!(followUpStatuses[values.followUpType as FollowUpType] ?? []).includes(values.currentStatus as never)) errors.currentStatus = "Select a valid status for the follow-up type.";
-    if (!["Employed", "Channel", "Online"].includes(values.leadSourceType))
+    // The UI labels this option "Channel" but submits the existing API value "Connected".
+    if (!["Employed", "Connected", "Online"].includes(values.leadSourceType))
       errors.leadSourceType = "Select a lead source.";
     if (values.leadSourceType === "Employed" && !values.employeeName.trim())
       errors.employeeName = "Select an employee.";
     if (values.employeeName === "Other" && !values.employeeNameOther.trim())
       errors.employeeNameOther = "Enter employee name.";
-    if (values.leadSourceType === "Channel" && !values.channelName.trim())
+    if (values.leadSourceType === "Connected" && !values.channelName.trim())
       errors.channelName = "Enter a channel name.";
     if (values.leadSourceType === "Online" && !values.onlineSourceName.trim())
       errors.onlineSourceName = "Select an online source.";
