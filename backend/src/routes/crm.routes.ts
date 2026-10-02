@@ -1,7 +1,7 @@
 import { Router } from "express";
 import * as controller from "../controllers/crm.controller";
 import * as customers from "../controllers/customer.controller";
-import { authenticate, requirePermission } from "../middleware/auth.middleware";
+import { authenticate, requireAnyPermission, requirePermission } from "../middleware/auth.middleware";
 export const crmRouter = Router();
 crmRouter.use(authenticate);
 crmRouter.get(
@@ -104,7 +104,7 @@ crmRouter.delete(
 );
 crmRouter.get(
   "/reference-data",
-  requirePermission("leads.create"),
+  requireAnyPermission("leads.view", "leads.create", "leads.update"),
   controller.referenceData,
 );
 crmRouter.get("/leads", requirePermission("leads.view"), controller.listLeads);

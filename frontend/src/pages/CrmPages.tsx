@@ -40,7 +40,7 @@ const errorMessage = (error: unknown, fallback = 'Unable to complete this reques
 const Loading = ({ text = 'Loading...' }: { text?: string }) => <p className="rounded-lg border border-slate-200 bg-white p-6 text-center text-slate-500">{text}</p>;
 const ApiError = () => <p className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-rose-700">Unable to load data. Please try again.</p>;
 const Empty = () => <p className="p-6 text-center text-slate-500">No records found.</p>;
-function useLeadRefs(enabled = true) { return useQuery({ queryKey: ['lead-reference'], queryFn: async () => (await api.get('/reference-data')).data.data, enabled }); }
+function useLeadRefs(enabled = true, leadId?: string) { return useQuery({ queryKey: ['lead-reference', leadId], queryFn: async () => (await api.get('/reference-data', { params: { leadId } })).data.data, enabled }); }
 function ShareLeadDialog({ lead, onClose, onShared }: { lead: Lead; onClose: () => void; onShared: () => Promise<unknown> | void }) {
   const employees = useQuery({ queryKey: ['shareable-employees', lead.id], queryFn: async () => (await api.get(`/leads/${lead.id}/shareable-employees`)).data.data as Person[] });
   const [search, setSearch] = useState(''); const [selectedId, setSelectedId] = useState(''); const [message, setMessage] = useState(''); const [saving, setSaving] = useState(false);
@@ -221,8 +221,9 @@ export function EditLeadPage() { const { id } = useParams(); const { can } = use
 function LeadForm({ title, lead }: { title: string; lead?: Lead }) {
   const nav = useNavigate();
   const { can } = useAuth();
-  const refs = useLeadRefs(Boolean(lead ? can('leads.update') : can('leads.create')));
+  const refs = useLeadRefs(Boolean(lead ? can('leads.update') : can('leads.create')), lead?.id);
   const [productId, setProductId] = useState(lead?.productId ?? '');
+  const [customerId, setCustomerId] = useState(lead?.customerId ?? '');
   const [error, setError] = useState('');
   const fields = useQuery({
     queryKey: ['product-fields', productId],
@@ -250,7 +251,7 @@ function LeadForm({ title, lead }: { title: string; lead?: Lead }) {
   return <form onSubmit={submit} className="mx-auto max-w-2xl space-y-4 rounded border bg-white p-6">
     <h1 className="text-2xl font-bold">{title}</h1>
     <div className="grid gap-3 md:grid-cols-2">
-      <select required name="customerId" defaultValue={lead?.customerId} className="rounded border p-3"><option value="">{refs.isLoading ? 'Loading customers...' : 'Select customer'}</option>{refs.data?.customers?.map((item: Ref) => <option key={item.id} value={item.id}>{item.businessId} — {item.fullName}</option>)}</select>
+      <select required name="customerId" value={customerId} onChange={event => setCustomerId(event.target.value)} className="rounded border p-3"><option value="">{refs.isLoading ? 'Loading customers...' : 'Select customer'}</option>{refs.data?.customers?.map((item: Ref) => <option key={item.id} value={item.id}>{item.businessId} — {item.fullName}</option>)}</select>
       <input required name="requiredAmount" type="number" min="1" defaultValue={lead?.requiredAmount} placeholder="Requested amount" className="rounded border p-3"/>
       <select name="sourceId" defaultValue={lead?.sourceId} className="rounded border p-3"><option value="">Lead source</option>{refs.data?.leadSources?.map((item: Ref) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
       <select name="campaignId" defaultValue={lead?.campaignId} className="rounded border p-3"><option value="">Channel / campaign</option>{refs.data?.campaigns?.map((item: Ref) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>

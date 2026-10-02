@@ -27,7 +27,7 @@ async function run() {
   try {
     await new Promise<void>(resolve => server.once('listening', resolve));
     const role = await AppDataSource.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
-    const codes = ['customers.view', 'leads.view', 'leads.update', 'applications.view'];
+    const codes = ['customers.view', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view'];
     const permissions = await AppDataSource.getRepository(Permission).findBy(codes.map(code => ({ code })));
     for (const permission of permissions) await AppDataSource.getRepository(RolePermission).insert({ roleId: role.id, permissionId: permission.id }).catch(() => undefined);
     const userRepo = AppDataSource.getRepository(User);
@@ -59,6 +59,15 @@ async function run() {
     assert.equal((await get(`/applications/${applicationIds[1]}`, employees[0])).status, 403);
 
     const employeeRequest = (user: User, path: string, method: string, body?: Record<string, unknown>) => fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token(user.id)}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const normalLeadRefs = await employeeRequest(employees[1], '/reference-data', 'GET'); assert.equal(normalLeadRefs.status, 200);
+    const normalLeadRefsBody = await normalLeadRefs.json() as { data: { customers: Customer[] } };
+    assert.ok(!normalLeadRefsBody.data.customers.some(customer => customer.id === customerIds[0]));
+    assert.equal((await employeeRequest(employees[0], `/leads/${leadIds[0]}/shares`, 'POST', { sharedToId: employees[1].id })).status, 201);
+    const sharedLeadRefs = await employeeRequest(employees[1], `/reference-data?leadId=${leadIds[0]}`, 'GET'); assert.equal(sharedLeadRefs.status, 200);
+    const sharedLeadRefsBody = await sharedLeadRefs.json() as { data: { customers: Customer[] } };
+    assert.ok(sharedLeadRefsBody.data.customers.some(customer => customer.id === customerIds[0]));
+    assert.equal((await employeeRequest(employees[1], `/reference-data?leadId=${leadIds[1]}`, 'GET')).status, 403);
+    assert.equal((await employeeRequest(employees[1], `/leads/${leadIds[0]}`, 'PUT', { customerId: customerIds[0], requiredAmount: 11000 })).status, 200);
     const assignedEmployeeCustomers = await employeeRequest(employees[1], `/customers?limit=100&employeeUserId=${employees[1].id}`, 'GET');
     assert.equal(assignedEmployeeCustomers.status, 200);
     const assignedEmployeeBody = await assignedEmployeeCustomers.json() as { data: Customer[] };
