@@ -1,7 +1,7 @@
 import type { EntityManager } from 'typeorm';
 import { BusinessIdSequence } from '../entities/work-finance.entities';
 import { type BusinessIdScope, formatBusinessId } from '../utils/business-id';
-export { formatBusinessId } from '../utils/business-id';
+export { formatBusinessId } from '../utils/business-id';  
 
 export async function ensureBusinessIdSequenceAtLeast(manager: EntityManager, scope: BusinessIdScope, minimum: bigint | number | string): Promise<void> {
   const repository = manager.getRepository(BusinessIdSequence);

@@ -27,8 +27,9 @@ app.use('/api/v1/auth', authRouter);
 app.use('/api/v1', adminRouter);
 app.use('/api/v1', crmRouter);
 app.use('/api/v1', catalogRouter);
+// Match this protected endpoint before applicationRouter's router-wide employee guard.
+app.use('/api/v1', notificationRouter);
 app.use('/api/v1', applicationRouter);
 app.use('/api/v1', dashboardRouter);
-app.use('/api/v1', notificationRouter);
 app.use(notFound);
 app.use(errorHandler);

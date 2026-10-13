@@ -8,6 +8,7 @@ import { AppError } from '../middleware/error-handler';
 import { nextBusinessId } from './business-id.service';
 import { evaluateEligibility } from './product-management.service';
 import { applicationStatusTransitions } from '../utils/application-workflow';
+import { queueWhatsAppEvent } from './whatsapp-notification.service';
 
 export const editableApplicationStatuses = new Set([ApplicationStatus.DRAFT]);
 
@@ -46,7 +47,7 @@ export async function validateApplicationReferences(manager: EntityManager, inpu
 }
 
 export async function writeApplicationAudit(manager: EntityManager, userId: string | undefined, action: AuditAction, applicationId: string, changes: Record<string, unknown>) {
-  await manager.getRepository(AuditLog).save({ userId, action, module: 'applications', entityType: 'LoanApplication', entityId: applicationId, newValue: changes });
+  return manager.getRepository(AuditLog).save({ userId, action, module: 'applications', entityType: 'LoanApplication', entityId: applicationId, newValue: changes });
 }
 
 export async function syncCustomerLifecycle(manager: EntityManager, customerId: string, status: ApplicationStatus) {
@@ -70,7 +71,8 @@ export async function createApplication(input: ApplicationInput, userId?: string
       requestedAmount: input.requestedAmount.toFixed(2),
       status: ApplicationStatus.DRAFT,
     });
-    await writeApplicationAudit(manager, userId, AuditAction.CREATE, application.id, { customerId: application.customerId, productId: application.productId, status: application.status });
+    const audit = await writeApplicationAudit(manager, userId, AuditAction.CREATE, application.id, { customerId: application.customerId, productId: application.productId, status: application.status });
+    if (userId) await queueWhatsAppEvent(manager, { module: 'Application', entityId: application.id, action: 'Created', performedById: userId, customerName: (await manager.getRepository(Customer).findOneBy({ id: application.customerId }))?.fullName ?? '', audit, details: { 'Requested Amount': application.requestedAmount, Status: application.status } });
     return application;
   });
 }
@@ -79,10 +81,12 @@ export async function changeApplicationStatus(application: LoanApplication, stat
   if (status === ApplicationStatus.DISBURSEMENT_PENDING || status === ApplicationStatus.PART_DISBURSED || status === ApplicationStatus.FULLY_DISBURSED) throw new AppError(400, 'Disbursement statuses are available in Phase 8');
   if (!applicationStatusTransitions[application.status].includes(status)) throw new AppError(400, `Cannot change application from ${application.status} to ${status}`);
   return AppDataSource.transaction(async manager => {
+    const previousStatus = application.status;
     application.status = status;
     await manager.getRepository(LoanApplication).save(application);
     await syncCustomerLifecycle(manager, application.customerId, status);
-    await writeApplicationAudit(manager, userId, AuditAction.STATUS_CHANGE, application.id, { status });
+    const audit = await writeApplicationAudit(manager, userId, AuditAction.STATUS_CHANGE, application.id, { status });
+    if (userId) await queueWhatsAppEvent(manager, { module: 'Application', entityId: application.id, action: 'Status Changed', performedById: userId, customerName: (await manager.getRepository(Customer).findOneBy({ id: application.customerId }))?.fullName ?? '', audit, details: { 'Old Value → New Value': `${previousStatus} → ${status}` } });
     return application;
   });
 }
@@ -194,7 +198,8 @@ export async function saveSanction(applicationId: string, input: Omit<Sanction, 
     application.approvedAmount = saved.sanctionAmount;
     await manager.getRepository(LoanApplication).save(application);
     await syncCustomerLifecycle(manager, application.customerId, application.status);
-    await writeApplicationAudit(manager, userId, AuditAction.APPROVE, applicationId, { sanctionId: saved.id, sanctionAmount: saved.sanctionAmount });
+    const audit = await writeApplicationAudit(manager, userId, AuditAction.APPROVE, applicationId, { sanctionId: saved.id, sanctionAmount: saved.sanctionAmount });
+    if (userId) await queueWhatsAppEvent(manager, { module: 'Application', entityId: applicationId, action: 'Sanctioned', performedById: userId, customerName: (await manager.getRepository(Customer).findOneBy({ id: application.customerId }))?.fullName ?? '', audit, details: { 'Sanction Amount': saved.sanctionAmount, Status: application.status } });
     return saved;
   });
 }

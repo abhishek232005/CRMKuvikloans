@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as controller from '../controllers/admin.controller';
 import { authenticate, requirePermission, requireSuperAdmin } from '../middleware/auth.middleware';
+import * as whatsappRecipients from '../controllers/whatsapp-recipient.controller';
 export const adminRouter = Router();
 adminRouter.use(authenticate);
 adminRouter.get('/users', requirePermission('users.view'), controller.listUsers);
@@ -13,3 +14,6 @@ adminRouter.get('/roles', requirePermission('roles.view'), controller.listRoles)
 adminRouter.post('/roles', requirePermission('roles.manage'), controller.createRole);
 adminRouter.put('/roles/:id', requirePermission('roles.manage'), controller.updateRole);
 adminRouter.get('/permissions', requirePermission('roles.view'), controller.listPermissions);
+adminRouter.get('/whatsapp-recipients', requireSuperAdmin, whatsappRecipients.listWhatsAppRecipients);
+adminRouter.post('/whatsapp-recipients', requireSuperAdmin, whatsappRecipients.addWhatsAppRecipient);
+adminRouter.delete('/whatsapp-recipients/:id', requireSuperAdmin, whatsappRecipients.disableWhatsAppRecipient);

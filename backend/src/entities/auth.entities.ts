@@ -21,3 +21,4 @@ export class PasswordResetToken extends UuidEntity {
   @Column({ name: 'used_at', type: 'datetime', nullable: true }) usedAt?: Date | null;
   @ManyToOne(() => User) @JoinColumn({ name: 'user_id' }) user!: User;
 }
+

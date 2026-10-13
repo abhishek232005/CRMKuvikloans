@@ -25,3 +25,5 @@ applicationRouter.patch('/applications/:id/queries/:queryId', requirePermission(
 applicationRouter.put('/applications/:id/sanction', requirePermission('sanctions.approve'), controller.upsertSanction);
 applicationRouter.post('/applications/:id/sanction/accept', requirePermission('applications.update'), controller.sanctionAcceptance);
 applicationRouter.put('/applications/:id/agreement', requirePermission('applications.update'), controller.upsertAgreement);
+applicationRouter.post('/applications/:id/disbursements', requirePermission('disbursements.manage'), controller.createDisbursement);
+applicationRouter.patch('/applications/:id/disbursements/:disbursementId/status', requirePermission('disbursements.manage'), controller.setDisbursementStatus);

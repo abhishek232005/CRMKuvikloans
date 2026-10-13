@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AppDataSource } from '../config/data-source';
 import { Customer, Lead, Lender, LenderProduct, LoanProduct } from '../entities/crm.entities';
 import { User } from '../entities/access.entities';
-import { CustomerLifecycleStatus } from '../constants/enums';
+import { AuditAction, CustomerLifecycleStatus } from '../constants/enums';
 import { ApplicationDocument, DocumentChecklist, LoanApplication, LoanQuery } from '../entities/lifecycle.entities';
 import { ApplicationStatus, Priority, QueryStatus, RecordStatus } from '../constants/enums';
 import { AppError } from '../middleware/error-handler';
@@ -11,6 +11,11 @@ import { Agreement, Sanction } from '../entities/lifecycle.entities';
 import { ProductField } from '../entities/product-management.entities';
 import { applicationDetail, attachDocument, changeApplicationStatus, createApplication, createLoanQuery, editableApplicationStatuses, runApplicationEligibility, saveAgreement, saveCreditAssessment, saveSanction, updateLoanQuery, validateApplicationReferences, writeApplicationAudit, acceptSanction } from '../services/application.service';
 import { requireAccessibleApplication, requireAccessibleCustomer, requireAccessibleLead, scopeApplications, scopeCustomers, scopeLeads } from '../services/customer-ownership.service';
+import { Disbursement } from '../entities/lifecycle.entities';
+import { DisbursementStatus } from '../constants/enums';
+import { nextBusinessId } from '../services/business-id.service';
+import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
+import { AuditLog } from '../entities/work-finance.entities';
 
 const optionalUuid = z.preprocess(value => value === '' ? undefined : value, z.string().uuid().optional());
 const applicationInput = z.object({ customerId: z.string().uuid(), leadId: optionalUuid, productId: z.string().uuid(), lenderId: optionalUuid, assignedRmId: optionalUuid, requestedAmount: z.coerce.number().positive(), productDetails: z.record(z.unknown()).optional() });
@@ -50,17 +55,47 @@ export const listApplications: RequestHandler = async (req, res, next) => { try 
 } catch (error) { next(error); } };
 
 export const create: RequestHandler = async (req, res, next) => { try { const input = applicationInput.parse(req.body); if (!await requireAccessibleCustomer(input.customerId, req.auth)) throw new AppError(403, 'You do not have access to this customer'); if (input.leadId && !await requireAccessibleLead(input.leadId, req.auth)) throw new AppError(403, 'You do not have access to this lead'); if (!req.auth?.permissions.includes('users.manage')) input.assignedRmId = req.auth?.id; const application = await createApplication(input, req.auth?.id); res.status(201).json({ success: true, message: 'Loan application created successfully', data: application }); } catch (error) { next(error); } };
-export const detail: RequestHandler = async (req, res, next) => { try { res.json({ success: true, data: await applicationDetail(String(req.params.id), Boolean(req.auth?.permissions.includes('audit.view'))) }); } catch (error) { next(error); } };
+export const detail: RequestHandler = async (req, res, next) => { try { const result = await applicationDetail(String(req.params.id), Boolean(req.auth?.permissions.includes('audit.view'))); const data = { ...result, disbursements: await AppDataSource.getRepository(Disbursement).find({ where: { applicationId: String(req.params.id) }, order: { createdAt: 'DESC' } }) }; if (req.auth?.id) await AppDataSource.getRepository(AuditLog).save({ userId: req.auth.id, action: AuditAction.VIEW, module: 'applications', entityType: 'LoanApplication', entityId: String(req.params.id) }); res.json({ success: true, data }); } catch (error) { next(error); } };
+
+export const createDisbursement: RequestHandler = async (req, res, next) => { try {
+  const input = z.object({ amount: z.coerce.number().positive(), disbursedAt: z.coerce.date().optional(), referenceNumber: z.string().trim().max(120).optional(), remarks: z.string().trim().max(3000).optional() }).parse(req.body);
+  const applicationId = String(req.params.id); const userId = req.auth!.id;
+  const saved = await AppDataSource.transaction(async manager => {
+    const application = await manager.getRepository(LoanApplication).findOne({ where: { id: applicationId }, relations: ['customer'] });
+    if (!application) throw new AppError(404, 'Loan application not found');
+    if (!application.approvedAmount || input.amount > Number(application.approvedAmount)) throw new AppError(400, 'Disbursement amount exceeds the approved amount');
+    const item = await manager.getRepository(Disbursement).save({ ...input, amount: input.amount.toFixed(2), applicationId, businessId: await nextBusinessId(manager, 'disbursement'), status: DisbursementStatus.PENDING });
+    const audit = await manager.getRepository(AuditLog).save({ userId, action: AuditAction.CREATE, module: 'applications', entityType: 'Disbursement', entityId: item.id, newValue: { disbursementId: item.id, amount: item.amount, status: item.status } });
+    await queueWhatsAppEvent(manager, { module: 'Application', entityId: applicationId, action: 'Disbursement Created', performedById: userId, customerName: application.customer?.fullName ?? '', audit, details: { 'Disbursement ID': item.businessId, Amount: item.amount, Status: item.status } });
+    return item;
+  });
+  res.status(201).json({ success: true, data: saved });
+} catch (error) { next(error); } };
+
+export const setDisbursementStatus: RequestHandler = async (req, res, next) => { try {
+  const status = z.object({ status: z.nativeEnum(DisbursementStatus) }).parse(req.body).status;
+  const applicationId = String(req.params.id); const userId = req.auth!.id;
+  const saved = await AppDataSource.transaction(async manager => {
+    const application = await manager.getRepository(LoanApplication).findOne({ where: { id: applicationId }, relations: ['customer'] });
+    const item = await manager.getRepository(Disbursement).findOneBy({ id: String(req.params.disbursementId), applicationId });
+    if (!application || !item) throw new AppError(404, 'Disbursement not found');
+    const oldStatus = item.status; item.status = status; const updated = await manager.getRepository(Disbursement).save(item);
+    const audit = await manager.getRepository(AuditLog).save({ userId, action: AuditAction.STATUS_CHANGE, module: 'applications', entityType: 'Disbursement', entityId: item.id, oldValue: { status: oldStatus }, newValue: { status } });
+    await queueWhatsAppEvent(manager, { module: 'Application', entityId: applicationId, action: 'Disbursement Status Changed', performedById: userId, customerName: application.customer?.fullName ?? '', audit, details: { 'Disbursement ID': item.businessId, 'Old Value → New Value': `${oldStatus} → ${status}` } });
+    return updated;
+  });
+  res.json({ success: true, data: saved });
+} catch (error) { next(error); } };
 export const update: RequestHandler = async (req, res, next) => { try {
   const input = applicationInput.partial().parse(req.body); if (input.assignedRmId !== undefined && !req.auth?.permissions.includes('users.manage')) throw new AppError(403, 'You do not have permission to assign an application'); const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) });
   if (!application) throw new AppError(404, 'Loan application not found');
   if (!editableApplicationStatuses.has(application.status)) throw new AppError(400, 'Only draft applications can be edited');
   const candidate = { customerId: input.customerId ?? application.customerId, leadId: input.leadId ?? application.leadId, productId: input.productId ?? application.productId, lenderId: input.lenderId ?? application.lenderId, assignedRmId: input.assignedRmId ?? application.assignedRmId, requestedAmount: input.requestedAmount ?? Number(application.requestedAmount), productDetails: input.productDetails ?? application.productDetails };
-  if (!await requireAccessibleCustomer(candidate.customerId, req.auth)) throw new AppError(403, 'You do not have access to this customer'); if (candidate.leadId && !await requireAccessibleLead(candidate.leadId, req.auth)) throw new AppError(403, 'You do not have access to this lead'); await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, candidate); Object.assign(application, input, input.requestedAmount !== undefined ? { requestedAmount: input.requestedAmount.toFixed(2) } : {}); await manager.getRepository(LoanApplication).save(application); await writeApplicationAudit(manager, req.auth?.id, 'update' as never, application.id, { changedFields: Object.keys(input) }); });
+  if (!await requireAccessibleCustomer(candidate.customerId, req.auth)) throw new AppError(403, 'You do not have access to this customer'); if (candidate.leadId && !await requireAccessibleLead(candidate.leadId, req.auth)) throw new AppError(403, 'You do not have access to this lead'); await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, candidate); Object.assign(application, input, input.requestedAmount !== undefined ? { requestedAmount: input.requestedAmount.toFixed(2) } : {}); await manager.getRepository(LoanApplication).save(application); const audit = await writeApplicationAudit(manager, req.auth?.id, AuditAction.UPDATE, application.id, { changedFields: Object.keys(input) }); if (req.auth?.id) await queueWhatsAppEvent(manager, { module: 'Application', entityId: application.id, action: 'Updated', performedById: req.auth.id, customerName: (await manager.getRepository(Customer).findOneBy({ id: application.customerId }))?.fullName ?? '', audit, details: { 'Changed Fields': Object.keys(input).join(', ') } }); });
   res.json({ success: true, message: 'Loan application updated successfully', data: application });
 } catch (error) { next(error); } };
 export const setStatus: RequestHandler = async (req, res, next) => { try { const status = z.object({ status: z.nativeEnum(ApplicationStatus) }).parse(req.body).status; const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); res.json({ success: true, data: await changeApplicationStatus(application, status, req.auth?.id) }); } catch (error) { next(error); } };
-export const assign: RequestHandler = async (req, res, next) => { try { const assignedRmId = z.object({ assignedRmId: z.string().uuid() }).parse(req.body).assignedRmId; const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, { customerId: application.customerId, leadId: application.leadId, productId: application.productId, lenderId: application.lenderId, assignedRmId, requestedAmount: Number(application.requestedAmount) }); application.assignedRmId = assignedRmId; await manager.getRepository(LoanApplication).save(application); await writeApplicationAudit(manager, req.auth?.id, 'assign' as never, application.id, { assignedRmId }); }); res.json({ success: true, data: application }); } catch (error) { next(error); } };
+export const assign: RequestHandler = async (req, res, next) => { try { const assignedRmId = z.object({ assignedRmId: z.string().uuid() }).parse(req.body).assignedRmId; const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); await AppDataSource.transaction(async manager => { await validateApplicationReferences(manager, { customerId: application.customerId, leadId: application.leadId, productId: application.productId, lenderId: application.lenderId, assignedRmId, requestedAmount: Number(application.requestedAmount) }); application.assignedRmId = assignedRmId; await manager.getRepository(LoanApplication).save(application); const audit = await writeApplicationAudit(manager, req.auth?.id, AuditAction.ASSIGN, application.id, { assignedRmId }); if (req.auth?.id) await queueWhatsAppEvent(manager, { module: 'Application', entityId: application.id, action: 'Assigned/Reassigned', performedById: req.auth.id, customerName: (await manager.getRepository(Customer).findOneBy({ id: application.customerId }))?.fullName ?? '', audit, details: { 'Assigned To ID': assignedRmId } }); }); res.json({ success: true, data: application }); } catch (error) { next(error); } };
 export const evaluate: RequestHandler = async (req, res, next) => { try { const values = z.object({ values: z.record(z.unknown()).optional() }).parse(req.body).values; const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); res.json({ success: true, data: await runApplicationEligibility(application, values, req.auth?.id) }); } catch (error) { next(error); } };
 export const checklist: RequestHandler = async (req, res, next) => { try { const application = await AppDataSource.getRepository(LoanApplication).findOneBy({ id: String(req.params.id) }); if (!application) throw new AppError(404, 'Loan application not found'); const data = await AppDataSource.getRepository(DocumentChecklist).createQueryBuilder('checklist').where('(checklist.product_id = :productId OR checklist.product_id IS NULL)', { productId: application.productId }).orderBy('checklist.documentType', 'ASC').getMany(); res.json({ success: true, data }); } catch (error) { next(error); } };
 export const attach: RequestHandler = async (req, res, next) => { try { const body = z.object({ documentId: z.string().uuid(), checklistId: optionalUuid }).parse(req.body); res.status(201).json({ success: true, data: await attachDocument(String(req.params.id), body.documentId, body.checklistId, req.auth?.id) }); } catch (error) { next(error); } };

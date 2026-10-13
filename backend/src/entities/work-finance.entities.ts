@@ -8,6 +8,31 @@ import { Disbursement, LoanApplication } from './lifecycle.entities';
 @Entity('follow_ups') export class FollowUp extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Column({ name: 'customer_id', type: 'char', length: 36, nullable: true }) customerId?: string; @Column({ name: 'lead_id', type: 'char', length: 36, nullable: true }) leadId?: string; @Column({ name: 'application_id', type: 'char', length: 36, nullable: true }) applicationId?: string; @Column({ name: 'scheduled_at', type: 'datetime' }) scheduledAt!: Date; @Column({ length: 50 }) channel!: string; @Column({ type: 'text', nullable: true }) notes?: string; @Column({ name: 'completed_at', type: 'datetime', nullable: true }) completedAt?: Date; }
 @Entity('communications') export class Communication extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Column({ name: 'customer_id', type: 'char', length: 36, nullable: true }) customerId?: string; @Column({ name: 'lead_id', type: 'char', length: 36, nullable: true }) leadId?: string; @Column({ name: 'application_id', type: 'char', length: 36, nullable: true }) applicationId?: string; @Column({ name: 'created_by_id', type: 'char', length: 36, nullable: true }) createdById?: string; @Column({ length: 50 }) channel!: string; @Column({ type: 'text' }) content!: string; @Column({ name: 'occurred_at', type: 'datetime' }) occurredAt!: Date; }
 @Entity('notifications') export class Notification extends SoftDeleteEntity { @Index() @Column({ name: 'user_id', type: 'char', length: 36 }) userId!: string; @Column({ length: 180 }) title!: string; @Column({ type: 'text' }) body!: string; @Column({ name: 'is_read', default: false }) isRead!: boolean; @Column({ name: 'read_at', type: 'datetime', nullable: true }) readAt?: Date; @ManyToOne(() => User) @JoinColumn({ name: 'user_id' }) user!: User; }
+export enum WhatsAppNotificationStatus { PENDING = 'PENDING', SENT = 'SENT', FAILED = 'FAILED' }
+@Entity('whatsapp_notification_recipients')
+export class WhatsAppNotificationRecipient extends UuidEntity {
+  @Column({ name: 'phone_e164', length: 20, unique: true }) phoneE164!: string;
+  @Column({ name: 'is_active', default: true }) isActive!: boolean;
+}
+@Entity('whatsapp_notification_logs')
+@Unique(['dedupeKey'])
+export class WhatsAppNotificationLog extends UuidEntity {
+  @Index() @Column({ length: 40 }) module!: string;
+  @Index() @Column({ name: 'entity_id', type: 'char', length: 36 }) entityId!: string;
+  @Column({ length: 80 }) action!: string;
+  @Index() @Column({ name: 'performed_by_id', type: 'char', length: 36, nullable: true }) performedById?: string;
+  @Column({ length: 20, default: '' }) recipient!: string;
+  @Column({ type: 'text' }) message!: string;
+  @Column({ type: 'enum', enum: WhatsAppNotificationStatus, default: WhatsAppNotificationStatus.PENDING }) status!: WhatsAppNotificationStatus;
+  @Column({ name: 'whatsapp_message_id', length: 180, nullable: true }) whatsappMessageId?: string;
+  @Column({ type: 'text', nullable: true }) error?: string;
+  @Column({ name: 'sent_at', type: 'datetime', nullable: true }) sentAt?: Date;
+  @Column({ name: 'dedupe_key', length: 64 }) dedupeKey!: string;
+  @Column({ name: 'attempt_count', type: 'int', default: 0 }) attemptCount!: number;
+  @Index() @Column({ name: 'next_attempt_at', type: 'datetime', nullable: true }) nextAttemptAt?: Date | null;
+  @Column({ name: 'locked_until', type: 'datetime', nullable: true }) lockedUntil?: Date | null;
+  @ManyToOne(() => User) @JoinColumn({ name: 'performed_by_id' }) performedBy?: User;
+}
 @Entity('audit_logs') export class AuditLog extends UuidEntity { @Index() @Column({ name: 'user_id', type: 'char', length: 36, nullable: true }) userId?: string; @Index() @Column({ type: 'enum', enum: AuditAction }) action!: AuditAction; @Index() @Column({ length: 80 }) module!: string; @Column({ name: 'entity_type', length: 80 }) entityType!: string; @Index() @Column({ name: 'entity_id', type: 'char', length: 36, nullable: true }) entityId?: string; @Column({ name: 'old_value', type: 'json', nullable: true }) oldValue?: Record<string, unknown>; @Column({ name: 'new_value', type: 'json', nullable: true }) newValue?: Record<string, unknown>; @Column({ name: 'ip_address', length: 64, nullable: true }) ipAddress?: string; @Column({ name: 'user_agent', type: 'text', nullable: true }) userAgent?: string; }
 @Entity('dsa_partners') export class DsaPartner extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Column({ length: 180 }) name!: string; @Column({ length: 180, nullable: true }) company?: string; @Column({ length: 20 }) mobile!: string; @Column({ length: 180, nullable: true }) email?: string; @Column({ length: 100, nullable: true }) city?: string; @Column({ name: 'pan_encrypted', type: 'text', nullable: true }) panEncrypted?: string; @Column({ name: 'bank_details_encrypted', type: 'text', nullable: true }) bankDetailsEncrypted?: string; @Column({ name: 'assigned_rm_id', type: 'char', length: 36, nullable: true }) assignedRmId?: string; @Column({ type: 'enum', enum: RecordStatus, default: RecordStatus.ACTIVE }) status!: RecordStatus; @ManyToOne(() => User) @JoinColumn({ name: 'assigned_rm_id' }) assignedRm?: User; }
 @Entity('sub_dsas') export class SubDsa extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Column({ name: 'partner_id', type: 'char', length: 36 }) partnerId!: string; @Column({ length: 180 }) name!: string; @Column({ length: 20 }) mobile!: string; @Column({ length: 180, nullable: true }) email?: string; @Column({ type: 'enum', enum: RecordStatus, default: RecordStatus.ACTIVE }) status!: RecordStatus; @ManyToOne(() => DsaPartner) @JoinColumn({ name: 'partner_id' }) partner!: DsaPartner; }
