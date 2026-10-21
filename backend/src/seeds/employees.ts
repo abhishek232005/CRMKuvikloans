@@ -2,9 +2,10 @@ import bcrypt from 'bcrypt';
 import { AppDataSource } from '../config/data-source';
 import { RecordStatus } from '../constants/enums';
 import { Permission, Role, RolePermission, User, UserRole } from '../entities/access.entities';
+import { legacyEmployeeEmail } from '../services/employee-email';
 
 const employees = [
-  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@gmail.com'], ['Fardeen', 'Khan', 'fardeen@gamil.com'], ['Jyoti', '', 'jyoti@gmail.com'], ['Divya', '', 'divya@gmail.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@gmail.com'],
+  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
 ] as const;
 const employeePermissions = ['customers.view', 'customers.create', 'customers.update', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view', 'applications.create', 'applications.update', 'documents.view', 'documents.upload'];
 
@@ -24,7 +25,8 @@ async function seedEmployees() {
       const userRepo = manager.getRepository(User);
       for (const [firstName, lastName, rawEmail] of employees) {
         const email = rawEmail.toLowerCase();
-        let user = await userRepo.findOneBy({ email });
+        let user = await userRepo.findOneBy({ email })
+          ?? await userRepo.findOneBy({ email: legacyEmployeeEmail(email) ?? '' });
         if (!user) user = await userRepo.save({ email, firstName, lastName: lastName || undefined, passwordHash: await bcrypt.hash('Kuvik@1234', 12), status: RecordStatus.ACTIVE });
         await manager.createQueryBuilder().insert().into(UserRole).values({ userId: user.id, roleId: role.id }).orIgnore().execute();
       }

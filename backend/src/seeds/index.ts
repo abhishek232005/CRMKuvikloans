@@ -8,11 +8,12 @@ import { EligibilityRule, ProductField, ProductWorkflowStage } from '../entities
 import { ProductCategory } from '../constants/enums';
 import { DocumentChecklist } from '../entities/lifecycle.entities';
 import { In } from 'typeorm';
+import { legacyEmployeeEmail } from '../services/employee-email';
 
 const roles = ['super_admin', 'business_head', 'sales_manager', 'sales_executive', 'credit_operations', 'legal_technical', 'accounts', 'channel_partner'];
 const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.view_all', 'leads.create', 'leads.update', 'leads.assign', 'leads.share', 'applications.view', 'applications.view_all', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'eligibility.view', 'audit.view'];
 const employees = [
-  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@gmail.com'], ['Fardeen', 'Khan', 'fardeen@gamil.com'], ['Jyoti', '', 'jyoti@gmail.com'], ['Divya', '', 'divya@gmail.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@gmail.com'],
+  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
 ] as const;
 const products = [
   ['PERSONAL_LOAN', 'Personal Loan', ProductCategory.RETAIL], ['HOME_LOAN', 'Home Loan', ProductCategory.RETAIL], ['LAP', 'LAP / Mortgage Loan', ProductCategory.RETAIL], ['BUSINESS_LOAN', 'Business Loan', ProductCategory.BUSINESS],
@@ -38,7 +39,8 @@ async function seed() {
     const employeePermissions = await manager.getRepository(Permission).findBy({ code: In(employeePermissionCodes) });
     for (const permission of employeePermissions) await manager.createQueryBuilder().insert().into(RolePermission).values({ roleId: employeeRole.id, permissionId: permission.id }).orIgnore().execute();
     for (const [firstName, lastName, email] of employees) {
-      let employee = await manager.getRepository(User).findOneBy({ email });
+      let employee = await manager.getRepository(User).findOneBy({ email })
+        ?? await manager.getRepository(User).findOneBy({ email: legacyEmployeeEmail(email) ?? '' });
       if (!employee) employee = await manager.getRepository(User).save({ email, firstName, lastName: lastName || undefined, passwordHash: await bcrypt.hash('Kuvik@1234', 12), status: 'active' as never });
       await manager.createQueryBuilder().insert().into(UserRole).values({ userId: employee.id, roleId: employeeRole.id }).orIgnore().execute();
     }

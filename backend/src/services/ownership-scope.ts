@@ -2,7 +2,18 @@ import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
 import type { AuthenticatedUser } from './auth.service';
 
 const PANKAJ_EMAIL = 'pankaj.kumawat@kuvikloans.com';
-export const PANKAJ_VISIBLE_EMPLOYEE_EMAILS = ['radha.koli@kuvikloans.com', 'anil@gmail.com', 'divya@gmail.com', 'sahil.sain@kuvikloans.com', 'disha.sanwariya@kuvikloans.com', 'fardeen@gamil.com', 'tamnnaojwani@gmail.com'];
+// Match the active employee accounts in the CRM database. Several legacy seed
+// emails used personal/misspelled domains, which silently hid these employees.
+export const PANKAJ_VISIBLE_EMPLOYEE_EMAILS = [
+  'jyoti@kuvikloans.com',
+  'tamnnaojwani@kuvikloans.com',
+  'radha.koli@kuvikloans.com',
+  'anil@kuvikloans.com',
+  'divya@kuvikloans.com',
+  'sahil.sain@kuvikloans.com',
+  'disha.sanwariya@kuvikloans.com',
+  'fardeen@kuvikloans.com',
+];
 export const isPankaj = (auth?: AuthenticatedUser) => auth?.email?.toLowerCase() === PANKAJ_EMAIL;
 
 function scopePankajOwners<T extends ObjectLiteral>(query: SelectQueryBuilder<T>, ownershipExpressions: string[], pankajId: string) {

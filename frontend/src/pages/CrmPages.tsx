@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api/client';
@@ -73,6 +73,7 @@ export function EditCustomerPage() { return <CustomerForm edit />; }
 function CustomerForm({ edit = false }: { edit?: boolean }) {
   const { id } = useParams();
   const nav = useNavigate();
+  const queryClient = useQueryClient();
   const { can, user } = useAuth();
   const draftKey = `customer-intake-draft:${user?.id ?? 'signed-out'}`;
   const detail = useQuery({
@@ -126,12 +127,17 @@ function CustomerForm({ edit = false }: { edit?: boolean }) {
 
     setIsSubmitting(true);
     try {
-      const response = edit
-        ? await api.put(`/customers/${id}`, customerPayload(values, true))
-        : await api.post('/customers', customerPayload(values, false));
+      if (edit) await api.put(`/customers/${id}`, customerPayload(values, true));
+      else await api.post('/customers', customerPayload(values, false));
       if (edit && customer && customer.lifecycleStatus !== values.lifecycleStatus && can('customers.status')) await api.patch(`/customers/${id}/status`, { lifecycleStatus: values.lifecycleStatus });
-      if (!edit) { try { sessionStorage.removeItem(draftKey); } catch { /* The saved record is already confirmed by the API. */ } }
-      nav(`/customers/${edit ? id : response.data.data.id}`);
+      if (!edit) {
+        try { sessionStorage.removeItem(draftKey); } catch { /* The saved record is already confirmed by the API. */ }
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['customers'] }),
+          queryClient.invalidateQueries({ queryKey: ['customer-stats'] }),
+        ]);
+      }
+      nav(edit ? `/customers/${id}` : '/customers');
     } catch (cause) {
       setError(errorMessage(cause, 'Unable to save customer.'));
     } finally {

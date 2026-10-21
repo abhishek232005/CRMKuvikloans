@@ -17,6 +17,7 @@ import {
 import { AuthSession, PasswordResetToken } from "../entities/auth.entities";
 import { AuditLog } from "../entities/work-finance.entities";
 import { AppError } from "../middleware/error-handler";
+import { employeeLoginEmailCandidates } from "./employee-email";
 export type AuthenticatedUser = {
   id: string;
   email: string;
@@ -105,9 +106,12 @@ async function audit(
   });
 }
 export async function login(email: string, password: string, request: Request) {
-  const user = await AppDataSource.getRepository(User).findOneBy({
-    email: email.toLowerCase(),
-  });
+  const userRepository = AppDataSource.getRepository(User);
+  let user: User | null = null;
+  for (const candidate of employeeLoginEmailCandidates(email)) {
+    user = await userRepository.findOneBy({ email: candidate });
+    if (user) break;
+  }
   if (
     !user ||
     user.status !== RecordStatus.ACTIVE ||

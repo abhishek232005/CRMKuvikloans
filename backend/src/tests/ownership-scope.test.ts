@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { scopeApplications, scopeCustomers, scopeLeads } from '../services/ownership-scope';
+import { PANKAJ_VISIBLE_EMPLOYEE_EMAILS, scopeApplications, scopeCustomers, scopeLeads } from '../services/ownership-scope';
 
 function query() {
   return { andWhere: vi.fn() } as never;
@@ -42,7 +42,17 @@ describe('CRM ownership scopes', () => {
     const pankaj = { ...employee, email: 'Pankaj.Kumawat@KuvikLoans.com', roles: ['area_sales_manager'], permissions: ['customers.view_all', 'leads.view_all'] };
     const customer = query(); const lead = query();
     scopeCustomers(customer, pankaj); scopeLeads(lead, pankaj);
-    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('allowedOwner.email'), expect.objectContaining({ pankajVisibleEmployees: expect.arrayContaining(['radha.koli@kuvikloans.com', 'divya@gmail.com']) }));
+    expect(PANKAJ_VISIBLE_EMPLOYEE_EMAILS).toEqual([
+      'jyoti@kuvikloans.com',
+      'tamnnaojwani@kuvikloans.com',
+      'radha.koli@kuvikloans.com',
+      'anil@kuvikloans.com',
+      'divya@kuvikloans.com',
+      'sahil.sain@kuvikloans.com',
+      'disha.sanwariya@kuvikloans.com',
+      'fardeen@kuvikloans.com',
+    ]);
+    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('allowedOwner.email'), expect.objectContaining({ pankajVisibleEmployees: PANKAJ_VISIBLE_EMPLOYEE_EMAILS }));
     expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
     expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
     expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('pankajVisibleEmployees'), expect.any(Object));
