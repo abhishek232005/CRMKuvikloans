@@ -56,3 +56,4 @@ export const requireSuperAdmin: RequestHandler = (req, _res, next) => {
   if (!req.auth?.roles.some(role => ['super_admin', 'master_admin'].includes(role))) return next(new AppError(403, 'Admin access is required'));
   next();
 };
+

@@ -37,4 +37,25 @@ describe('CRM ownership scopes', () => {
       expect((application as any).andWhere).not.toHaveBeenCalled();
     }
   });
+
+  it('restricts Pankaj to the named employee ownership set and explicitly excludes director-owned leads', () => {
+    const pankaj = { ...employee, email: 'Pankaj.Kumawat@KuvikLoans.com', roles: ['area_sales_manager'], permissions: ['customers.view_all', 'leads.view_all'] };
+    const customer = query(); const lead = query();
+    scopeCustomers(customer, pankaj); scopeLeads(lead, pankaj);
+    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('allowedOwner.email'), expect.objectContaining({ pankajVisibleEmployees: expect.arrayContaining(['radha.koli@kuvikloans.com', 'divya@gmail.com']) }));
+    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
+    expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
+    expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('pankajVisibleEmployees'), expect.any(Object));
+  });
+
+  it('allows Pankaj to access records he owns while preserving director exclusions', () => {
+    const pankaj = { ...employee, id: 'pankaj-id', email: 'pankaj.kumawat@kuvikloans.com', roles: ['area_sales_manager'], permissions: ['customers.view', 'leads.view'] };
+    const customer = query(); const lead = query();
+    scopeCustomers(customer, pankaj); scopeLeads(lead, pankaj);
+
+    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('customer.created_by_user_id = :pankajUserId'), expect.objectContaining({ pankajUserId: 'pankaj-id' }));
+    expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('lead.assigned_to_id = :pankajUserId'), expect.objectContaining({ pankajUserId: 'pankaj-id' }));
+    expect((customer as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), expect.any(Object));
+    expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('excludedDirector.email'), expect.any(Object));
+  });
 });

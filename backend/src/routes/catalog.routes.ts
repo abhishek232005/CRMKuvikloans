@@ -3,7 +3,7 @@ import multer from 'multer';
 import * as controller from '../controllers/catalog.controller';
 import * as documents from '../controllers/document.controller';
 import { env } from '../config/env';
-import { authenticate, denyEmployee, requirePermission } from '../middleware/auth.middleware';
+import { authenticate, denyEmployee, requireAnyPermission, requirePermission } from '../middleware/auth.middleware';
 
 export const catalogRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: env.DOCUMENT_MAX_SIZE_MB * 1024 * 1024 } });
@@ -14,7 +14,7 @@ catalogRouter.get('/products/:id', requirePermission('products.manage'), control
 catalogRouter.put('/products/:id', requirePermission('products.manage'), controller.updateProduct);
 catalogRouter.patch('/products/:id', requirePermission('products.manage'), controller.updateProduct);
 catalogRouter.patch('/products/:id/status', requirePermission('products.manage'), controller.setProductStatus);
-catalogRouter.get('/products/:id/fields', requirePermission('leads.create'), controller.getFields);
+catalogRouter.get('/products/:id/fields', requireAnyPermission('leads.create', 'eligibility.view'), controller.getFields);
 catalogRouter.put('/products/:id/fields', requirePermission('products.manage'), controller.replaceFields);
 catalogRouter.get('/products/:id/workflow', requirePermission('products.manage'), controller.getWorkflow);
 catalogRouter.put('/products/:id/workflow', requirePermission('products.manage'), controller.replaceWorkflow);
@@ -27,8 +27,8 @@ catalogRouter.get('/lenders/:id', requirePermission('lenders.manage'), controlle
 catalogRouter.put('/lenders/:id', requirePermission('lenders.manage'), controller.updateLender);
 catalogRouter.patch('/lenders/:id', requirePermission('lenders.manage'), controller.updateLender);
 catalogRouter.post('/lenders/:id/products', requirePermission('lenders.manage'), controller.mapLenderProduct);
-catalogRouter.post('/eligibility/check', denyEmployee, requirePermission('leads.update'), controller.eligibilityCheck);
-catalogRouter.post('/eligibility/evaluate', denyEmployee, requirePermission('leads.update'), controller.evaluate);
+catalogRouter.post('/eligibility/check', denyEmployee, requirePermission('eligibility.view'), controller.eligibilityCheck);
+catalogRouter.post('/eligibility/evaluate', denyEmployee, requirePermission('eligibility.view'), controller.evaluate);
 catalogRouter.get('/documents', denyEmployee, requirePermission('documents.view'), documents.list);
 catalogRouter.get('/documents/reference-data', denyEmployee, requirePermission('documents.upload'), documents.referenceData);
 catalogRouter.post('/documents/upload', denyEmployee, requirePermission('documents.upload'), upload.single('file'), documents.upload);

@@ -104,7 +104,7 @@ crmRouter.delete(
 );
 crmRouter.get(
   "/reference-data",
-  requireAnyPermission("leads.view", "leads.create", "leads.update"),
+  requireAnyPermission("leads.view", "leads.create", "leads.update", "eligibility.view"),
   controller.referenceData,
 );
 crmRouter.get("/leads", requirePermission("leads.view"), controller.listLeads);

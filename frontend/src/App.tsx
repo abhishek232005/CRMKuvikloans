@@ -48,13 +48,48 @@ function Protected() {
 }
 function AdminModulesOnly() {
   const { user } = useAuth();
+  if (user?.email.toLowerCase() === "pankaj.kumawat@kuvikloans.com") return <Navigate to="/customers" replace />;
   return user?.roles.includes("sales_executive") && !user.roles.some(role => ['super_admin', 'master_admin'].includes(role))
     ? <Navigate to="/customers" replace />
     : <Outlet />;
 }
 function AdminSettingsOnly() {
   const { user } = useAuth();
+  if (user?.email.toLowerCase() === "pankaj.kumawat@kuvikloans.com") return <Navigate to="/customers" replace />;
   return user?.roles.some(role => ['super_admin', 'master_admin'].includes(role)) ? <Outlet /> : <Navigate to="/customers" replace />;
+}
+function PermissionOnly({ permission, children }: { permission: string; children: React.ReactNode }) {
+  const { can } = useAuth();
+  if (can(permission)) return <>{children}</>;
+  const destination = can('reports.view') ? '/dashboard'
+    : can('customers.view') ? '/customers'
+    : can('leads.view') ? '/leads'
+    : can('applications.view') ? '/applications'
+    : can('products.manage') ? '/products'
+    : can('lenders.manage') ? '/lenders'
+    : can('documents.view') ? '/documents'
+    : can('eligibility.view') ? '/eligibility'
+    : can('users.view') ? '/users'
+    : can('roles.view') ? '/roles'
+    : '/login';
+  return <Navigate to={destination} replace />;
+}
+function DefaultRouteRedirect() {
+  const { user } = useAuth();
+  const { can } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  const destination = can('reports.view') ? '/dashboard'
+    : can('customers.view') ? '/customers'
+    : can('leads.view') ? '/leads'
+    : can('applications.view') ? '/applications'
+    : can('products.manage') ? '/products'
+    : can('lenders.manage') ? '/lenders'
+    : can('documents.view') ? '/documents'
+    : can('eligibility.view') ? '/eligibility'
+    : can('users.view') ? '/users'
+    : can('roles.view') ? '/roles'
+    : '/login';
+  return <Navigate to={destination} replace />;
 }
 export default function App() {
   return (
@@ -65,37 +100,37 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route element={<Protected />}>
           <Route element={<AppLayout />}>
-            <Route path="/customers" element={<CustomersPage />} />
-            <Route path="/customers/new" element={<NewCustomerPage />} />
-            <Route path="/customers/:id/edit" element={<EditCustomerPage />} />
-            <Route path="/customers/:id" element={<CustomerDetailPage />} />
-            <Route path="/leads" element={<LeadsPage />} />
-            <Route path="/leads/new" element={<NewLeadPage />} />
-            <Route path="/leads/:id/edit" element={<EditLeadPage />} />
-            <Route path="/leads/:id" element={<LeadDetailPage />} />
+            <Route path="/customers" element={<PermissionOnly permission="customers.view"><CustomersPage /></PermissionOnly>} />
+            <Route path="/customers/new" element={<PermissionOnly permission="customers.create"><NewCustomerPage /></PermissionOnly>} />
+            <Route path="/customers/:id/edit" element={<PermissionOnly permission="customers.update"><EditCustomerPage /></PermissionOnly>} />
+            <Route path="/customers/:id" element={<PermissionOnly permission="customers.view"><CustomerDetailPage /></PermissionOnly>} />
+            <Route path="/leads" element={<PermissionOnly permission="leads.view"><LeadsPage /></PermissionOnly>} />
+            <Route path="/leads/new" element={<PermissionOnly permission="leads.create"><NewLeadPage /></PermissionOnly>} />
+            <Route path="/leads/:id/edit" element={<PermissionOnly permission="leads.update"><EditLeadPage /></PermissionOnly>} />
+            <Route path="/leads/:id" element={<PermissionOnly permission="leads.view"><LeadDetailPage /></PermissionOnly>} />
             <Route element={<AdminModulesOnly />}>
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/applications" element={<ApplicationsPage />} />
-            <Route path="/applications/new" element={<NewApplicationPage />} />
-            <Route path="/applications/:id/edit" element={<EditApplicationPage />} />
-            <Route path="/applications/:id" element={<ApplicationDetailPage />} />
-            <Route path="/products" element={<ProductsPage />} />
-            <Route path="/products/new" element={<NewProductPage />} />
-            <Route path="/products/:id" element={<ProductDetailPage />} />
-            <Route path="/lenders" element={<LendersPage />} />
-            <Route path="/lenders/new" element={<NewLenderPage />} />
-            <Route path="/lenders/:id" element={<LenderDetailPage />} />
-            <Route path="/eligibility" element={<EligibilityPage />} />
-            <Route path="/documents" element={<DocumentsPage />} />
-            <Route path="/users" element={<UsersPage />} />
-            <Route path="/roles" element={<RolesPage />} />
+            <Route path="/dashboard" element={<PermissionOnly permission="reports.view"><DashboardPage /></PermissionOnly>} />
+            <Route path="/applications" element={<PermissionOnly permission="applications.view"><ApplicationsPage /></PermissionOnly>} />
+            <Route path="/applications/new" element={<PermissionOnly permission="applications.create"><NewApplicationPage /></PermissionOnly>} />
+            <Route path="/applications/:id/edit" element={<PermissionOnly permission="applications.update"><EditApplicationPage /></PermissionOnly>} />
+            <Route path="/applications/:id" element={<PermissionOnly permission="applications.view"><ApplicationDetailPage /></PermissionOnly>} />
+            <Route path="/products" element={<PermissionOnly permission="products.manage"><ProductsPage /></PermissionOnly>} />
+            <Route path="/products/new" element={<PermissionOnly permission="products.manage"><NewProductPage /></PermissionOnly>} />
+            <Route path="/products/:id" element={<PermissionOnly permission="products.manage"><ProductDetailPage /></PermissionOnly>} />
+            <Route path="/lenders" element={<PermissionOnly permission="lenders.manage"><LendersPage /></PermissionOnly>} />
+            <Route path="/lenders/new" element={<PermissionOnly permission="lenders.manage"><NewLenderPage /></PermissionOnly>} />
+            <Route path="/lenders/:id" element={<PermissionOnly permission="lenders.manage"><LenderDetailPage /></PermissionOnly>} />
+            <Route path="/eligibility" element={<PermissionOnly permission="eligibility.view"><EligibilityPage /></PermissionOnly>} />
+            <Route path="/documents" element={<PermissionOnly permission="documents.view"><DocumentsPage /></PermissionOnly>} />
+            <Route path="/users" element={<PermissionOnly permission="users.view"><UsersPage /></PermissionOnly>} />
+            <Route path="/roles" element={<PermissionOnly permission="roles.view"><RolesPage /></PermissionOnly>} />
             </Route>
             <Route element={<AdminSettingsOnly />}>
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        <Route path="*" element={<DefaultRouteRedirect />} />
       </Routes>
     </AuthProvider>
   );
