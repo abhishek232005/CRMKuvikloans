@@ -2,7 +2,7 @@ import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import { AppDataSource } from '../config/data-source';
 import { Campaign, Customer, Lead, LeadShare, LeadSource, LoanProduct } from '../entities/crm.entities';
-import { Role, User, UserRole } from '../entities/access.entities';
+import { Permission, Role, RolePermission, User, UserRole } from '../entities/access.entities';
 import { AuditAction, LeadStatus, RecordStatus } from '../constants/enums';
 import { nextBusinessId } from '../services/business-id.service';
 import { AppError } from '../middleware/error-handler';
@@ -10,14 +10,15 @@ import { AuditLog } from '../entities/work-finance.entities';
 import { requireAccessibleCustomer, requireAccessibleLead, scopeCustomers, scopeLeads } from '../services/customer-ownership.service';
 import { PANKAJ_VISIBLE_EMPLOYEE_EMAILS } from '../services/ownership-scope';
 import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
-import { CUSTOMER_FOLLOW_UP_STATUSES } from '../validation/customer.validation';
+import { CUSTOMER_FOLLOW_UP_STATUSES, leadFollowUpUpdateInput } from '../validation/customer.validation';
 
 const leadInput = z.object({ customerId: z.string().uuid(), sourceId: z.string().uuid().optional(), campaignId: z.string().uuid().optional(), productId: z.string().uuid().optional(), assignedToId: z.string().uuid().optional(), requiredAmount: z.coerce.number().positive(), status: z.nativeEnum(LeadStatus).optional(), notes: z.string().max(3000).optional(), productData: z.record(z.union([z.string().max(1000), z.number(), z.boolean(), z.array(z.string().max(200))])).optional() });
 const optionalUuid = z.preprocess(value => value === '' ? undefined : value, z.string().uuid().optional());
 const optionalStatus = z.preprocess(value => value === '' ? undefined : value, z.nativeEnum(LeadStatus).optional());
 const listInput = z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(100).default(20), search: z.string().optional(), status: optionalStatus, currentStatus: z.enum([...new Set(Object.values(CUSTOMER_FOLLOW_UP_STATUSES).flat())] as [string, ...string[]]).optional(), customerId: optionalUuid, sourceId: optionalUuid, productId: optionalUuid, assignedToId: optionalUuid });
 const shareInput = z.object({ sharedToId: z.string().uuid() });
-export const ensureLeadAccess: RequestHandler = async (req, _res, next) => { try { const lead = await requireAccessibleLead(String(req.params.id), req.auth); if (!lead) throw new AppError(403, 'You do not have access to this lead'); next(); } catch (error) { next(error); } };
+const revokedLeadAccessMessage = 'Access Denied: You no longer have access to this Lead because the Lead owner has revoked sharing permission. Please contact the Lead owner or your administrator if you need access.';
+export const ensureLeadAccess: RequestHandler = async (req, _res, next) => { try { const leadId = String(req.params.id); const lead = await requireAccessibleLead(leadId, req.auth); if (!lead) { const revokedShare = req.auth?.id ? await AppDataSource.getRepository(LeadShare).findOne({ where: { leadId, sharedToId: req.auth.id }, withDeleted: true }) : null; if (revokedShare?.deletedAt) throw new AppError(403, revokedLeadAccessMessage, { code: 'LEAD_SHARING_REVOKED' }); throw new AppError(403, 'You do not have access to this lead'); } next(); } catch (error) { next(error); } };
 async function validateReferences(data: z.infer<typeof leadInput>) { const customer = await AppDataSource.getRepository(Customer).findOneBy({ id: data.customerId }); if (!customer) throw new AppError(404, 'Customer not found'); if (data.sourceId && !await AppDataSource.getRepository(LeadSource).existsBy({ id: data.sourceId })) throw new AppError(400, 'Lead source not found'); if (data.campaignId && !await AppDataSource.getRepository(Campaign).existsBy({ id: data.campaignId })) throw new AppError(400, 'Campaign not found'); if (data.productId && !await AppDataSource.getRepository(LoanProduct).existsBy({ id: data.productId })) throw new AppError(400, 'Loan product not found'); if (data.assignedToId) { const user = await AppDataSource.getRepository(User).findOneBy({ id: data.assignedToId }); if (!user || user.status !== RecordStatus.ACTIVE) throw new AppError(400, 'Assigned employee must be active'); } }
 async function auditLead(userId: string | undefined, action: AuditAction, leadId: string, changes: Record<string, unknown>) {
   const savedAudit = await AppDataSource.getRepository(AuditLog).save({ userId, action, module: 'leads', entityType: 'Lead', entityId: leadId, newValue: changes });
@@ -53,24 +54,55 @@ async function auditLead(userId: string | undefined, action: AuditAction, leadId
 export const listLeads: RequestHandler = async (req, res, next) => { try { const q = listInput.parse(req.query); const qb = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoinAndSelect('lead.customer', 'customer').leftJoinAndSelect('lead.source', 'source').leftJoinAndSelect('lead.campaign', 'campaign').leftJoinAndSelect('lead.product', 'product').leftJoinAndSelect('lead.assignedTo', 'assignedTo'); scopeLeads(qb, req.auth); if (q.search) qb.andWhere('(lead.business_id LIKE :search OR customer.full_name LIKE :search OR customer.mobile LIKE :search)', { search: `%${q.search}%` }); if (q.currentStatus) qb.andWhere('customer.current_status = :currentStatus', { currentStatus: q.currentStatus }); for (const [column, value] of Object.entries({ 'lead.status': q.status, 'lead.customer_id': q.customerId, 'lead.source_id': q.sourceId, 'lead.product_id': q.productId, 'lead.assigned_to_id': q.assignedToId })) if (value) qb.andWhere(`${column} = :${column.replace('.', '_')}`, { [column.replace('.', '_')]: value }); const [data, total] = await qb.orderBy('lead.createdAt', 'DESC').skip((q.page - 1) * q.limit).take(q.limit).getManyAndCount(); res.json({ success: true, data: data.map(lead => ({ ...lead, currentStatus: lead.customer?.currentStatus ?? null })), pagination: { page: q.page, limit: q.limit, total, totalPages: Math.ceil(total / q.limit) } }); } catch (e) { next(e); } };
 export const createLead: RequestHandler = async (req, res, next) => { try { const data = leadInput.parse(req.body); const customer = await requireAccessibleCustomer(data.customerId, req.auth); if (!customer) throw new AppError(403, 'You do not have access to this customer'); if (data.assignedToId && !req.auth?.permissions.includes('leads.assign')) throw new AppError(403, 'You do not have permission to assign a lead'); if (!req.auth?.permissions.includes('leads.assign')) data.assignedToId = req.auth?.id; await validateReferences(data); const { notes, productData, ...leadData } = data; const lead = await AppDataSource.transaction(async manager => manager.getRepository(Lead).save({ ...leadData, requiredAmount: data.requiredAmount.toFixed(2), businessId: await nextBusinessId(manager, 'lead'), snapshot: notes || productData ? { ...(notes ? { notes } : {}), ...(productData ? { productData } : {}) } : undefined })); await auditLead(req.auth?.id, AuditAction.CREATE, lead.id, { status: lead.status, customerId: lead.customerId }); res.status(201).json({ success: true, message: 'Lead created successfully', data: lead }); } catch (e) { next(e); } };
 export const getLead: RequestHandler = async (req, res, next) => { try { const lead = await requireAccessibleLead(String(req.params.id), req.auth); if (!lead) throw new AppError(403, 'You do not have access to this lead'); const loaded = await AppDataSource.getRepository(Lead).findOne({ where: { id: String(req.params.id) }, relations: ['customer', 'source', 'campaign', 'product', 'assignedTo'] }); if (!loaded) throw new AppError(404, 'Lead not found'); if (req.auth?.id) await AppDataSource.getRepository(AuditLog).save({ userId: req.auth.id, action: AuditAction.VIEW, module: 'leads', entityType: 'Lead', entityId: lead.id }); Object.assign(lead, loaded); const [shares, auditHistory] = await Promise.all([
-      AppDataSource.getRepository(LeadShare).find({ where: { leadId: lead.id }, relations: ['sharedBy', 'sharedTo'], order: { createdAt: 'DESC' } }),
+      AppDataSource.getRepository(LeadShare).find({ where: { leadId: lead.id }, withDeleted: true, relations: ['sharedBy', 'sharedTo'], order: { createdAt: 'DESC' } }),
       req.auth?.permissions.includes('audit.view') ? AppDataSource.getRepository(AuditLog).find({ where: { module: 'leads', entityType: 'Lead', entityId: lead.id }, order: { createdAt: 'DESC' } }) : Promise.resolve(undefined),
     ]);
-    res.json({ success: true, data: { ...lead, currentStatus: loaded.customer?.currentStatus ?? null, shares: shares.map(share => ({ id: share.id, leadId: share.leadId, sharedBy: { id: share.sharedBy.id, firstName: share.sharedBy.firstName, lastName: share.sharedBy.lastName, email: share.sharedBy.email }, sharedTo: { id: share.sharedTo.id, firstName: share.sharedTo.firstName, lastName: share.sharedTo.lastName, email: share.sharedTo.email }, createdAt: share.createdAt })), auditHistory } }); } catch (e) { next(e); } };
-export const listShareableEmployees: RequestHandler = async (_req, res, next) => { try {
-  const users = await AppDataSource.getRepository(User).createQueryBuilder('user').innerJoin(UserRole, 'membership', 'membership.user_id = user.id').innerJoin(Role, 'role', "role.id = membership.role_id AND role.code != 'super_admin'").where('user.status = :status', { status: RecordStatus.ACTIVE }).andWhere('user.deleted_at IS NULL').select(['user.id', 'user.firstName', 'user.lastName', 'user.email']).distinct(true).orderBy('user.firstName', 'ASC').addOrderBy('user.lastName', 'ASC').getMany();
+    res.json({ success: true, data: { ...lead, currentStatus: loaded.customer?.currentStatus ?? null, shares: shares.map(share => ({ id: share.id, leadId: share.leadId, sharedBy: { id: share.sharedBy.id, firstName: share.sharedBy.firstName, lastName: share.sharedBy.lastName, email: share.sharedBy.email }, sharedTo: { id: share.sharedTo.id, firstName: share.sharedTo.firstName, lastName: share.sharedTo.lastName, email: share.sharedTo.email }, createdAt: share.createdAt, revokedAt: share.deletedAt ?? null })), auditHistory } }); } catch (e) { next(e); } };
+export const listLeadShares: RequestHandler = async (req, res, next) => { try {
+  const shares = await AppDataSource.getRepository(LeadShare).find({ where: { leadId: String(req.params.id) }, withDeleted: true, relations: ['sharedBy', 'sharedTo'], order: { createdAt: 'DESC' } });
+  res.json({ success: true, data: shares.map(share => ({ id: share.id, leadId: share.leadId, sharedBy: { id: share.sharedBy.id, firstName: share.sharedBy.firstName, lastName: share.sharedBy.lastName, email: share.sharedBy.email }, sharedTo: { id: share.sharedTo.id, firstName: share.sharedTo.firstName, lastName: share.sharedTo.lastName, email: share.sharedTo.email }, createdAt: share.createdAt, revokedAt: share.deletedAt ?? null })) });
+} catch (e) { next(e); } };
+export const listShareableEmployees: RequestHandler = async (req, res, next) => { try {
+  const users = await AppDataSource.getRepository(User).createQueryBuilder('user').innerJoin(UserRole, 'membership', 'membership.user_id = user.id').innerJoin(Role, 'role', "role.id = membership.role_id AND role.code NOT IN ('super_admin', 'master_admin')").innerJoin(RolePermission, 'rolePermission', 'rolePermission.role_id = role.id').innerJoin(Permission, 'permission', "permission.id = rolePermission.permission_id AND permission.code = 'leads.view'").where('user.status = :status', { status: RecordStatus.ACTIVE }).andWhere('user.deleted_at IS NULL').andWhere('user.id != :requesterId', { requesterId: req.auth!.id }).select(['user.id', 'user.firstName', 'user.lastName', 'user.email']).distinct(true).orderBy('user.firstName', 'ASC').addOrderBy('user.lastName', 'ASC').getMany();
   res.json({ success: true, data: users });
 } catch (e) { next(e); } };
 export const shareLead: RequestHandler = async (req, res, next) => { try {
   const { sharedToId } = shareInput.parse(req.body); const leadId = String(req.params.id); const sharedById = req.auth!.id;
   if (sharedToId === sharedById) throw new AppError(400, 'You cannot share a lead with yourself');
-  const target = await AppDataSource.getRepository(User).createQueryBuilder('user').innerJoin(UserRole, 'membership', 'membership.user_id = user.id').innerJoin(Role, 'role', "role.id = membership.role_id AND role.code != 'super_admin'").where('user.id = :id', { id: sharedToId }).andWhere('user.status = :status', { status: RecordStatus.ACTIVE }).andWhere('user.deleted_at IS NULL').getOne();
+  const target = await AppDataSource.getRepository(User).createQueryBuilder('user').innerJoin(UserRole, 'membership', 'membership.user_id = user.id').innerJoin(Role, 'role', "role.id = membership.role_id AND role.code NOT IN ('super_admin', 'master_admin')").innerJoin(RolePermission, 'rolePermission', 'rolePermission.role_id = role.id').innerJoin(Permission, 'permission', "permission.id = rolePermission.permission_id AND permission.code = 'leads.view'").where('user.id = :id', { id: sharedToId }).andWhere('user.status = :status', { status: RecordStatus.ACTIVE }).andWhere('user.deleted_at IS NULL').getOne();
   if (!target) throw new AppError(400, 'Lead can only be shared with an active employee');
-  const existing = await AppDataSource.getRepository(LeadShare).findOneBy({ leadId, sharedToId });
-  if (existing) throw new AppError(409, 'This lead is already shared with the selected employee');
-  const share = await AppDataSource.transaction(async manager => manager.getRepository(LeadShare).save({ leadId, sharedById, sharedToId }));
+  const repo = AppDataSource.getRepository(LeadShare);
+  const existing = await repo.findOne({ where: { leadId, sharedToId }, withDeleted: true });
+  if (existing && !existing.deletedAt) throw new AppError(409, 'This lead is already shared with the selected employee');
+  let share: LeadShare;
+  try {
+    share = await AppDataSource.transaction(async manager => {
+      const transactionRepo = manager.getRepository(LeadShare);
+      if (existing) {
+        await transactionRepo.restore(existing.id);
+        await transactionRepo.update(existing.id, { sharedById });
+        return transactionRepo.findOneByOrFail({ id: existing.id });
+      }
+      return transactionRepo.save({ leadId, sharedById, sharedToId });
+    });
+  } catch (error) {
+    const dbError = error as { code?: string; driverError?: { code?: string } };
+    if (dbError.code === 'ER_DUP_ENTRY' || dbError.driverError?.code === 'ER_DUP_ENTRY') throw new AppError(409, 'This lead is already shared with the selected employee');
+    throw error;
+  }
   await auditLead(sharedById, AuditAction.UPDATE, leadId, { sharedById, sharedToId, action: 'shared' });
   res.status(201).json({ success: true, message: 'Lead shared successfully', data: { id: share.id, leadId, sharedById, sharedToId, createdAt: share.createdAt } });
+} catch (e) { next(e); } };
+export const revokeLeadShare: RequestHandler = async (req, res, next) => { try {
+  const leadId = String(req.params.id);
+  const lead = await AppDataSource.getRepository(Lead).findOneBy({ id: leadId });
+  if (!lead) throw new AppError(404, 'Lead not found');
+  if (lead.assignedToId !== req.auth!.id) throw new AppError(403, 'Only the assigned Lead owner can revoke sharing access');
+  const share = await AppDataSource.getRepository(LeadShare).findOneBy({ id: String(req.params.shareId), leadId });
+  if (!share) throw new AppError(404, 'Active lead share not found');
+  await AppDataSource.getRepository(LeadShare).softDelete(share.id);
+  await auditLead(req.auth!.id, AuditAction.UPDATE, leadId, { action: 'share_revoked', sharedToId: share.sharedToId });
+  res.json({ success: true, message: 'Lead sharing revoked', data: { id: share.id, leadId, sharedToId: share.sharedToId, revokedAt: new Date() } });
 } catch (e) { next(e); } };
 export const updateLead: RequestHandler = async (req, res, next) => {
   try {
@@ -94,6 +126,30 @@ export const updateLead: RequestHandler = async (req, res, next) => {
     }
     res.json({ success: true, message: 'Lead updated successfully', data: lead });
   } catch (e) { next(e); }
+};
+/** Update only the linked customer's workflow fields for an owner or an explicit share recipient. */
+export const updateLeadFollowUp: RequestHandler = async (req, res, next) => {
+  try {
+    const lead = await requireAccessibleLead(String(req.params.id), req.auth);
+    if (!lead) throw new AppError(403, 'You do not have access to this lead');
+    const isSharedRecipient = Boolean(await AppDataSource.getRepository(LeadShare).findOneBy({ leadId: lead.id, sharedToId: req.auth!.id }));
+    if (!isSharedRecipient && !req.auth?.permissions.includes('leads.update')) {
+      throw new AppError(403, 'You can update these fields only for a lead shared with you');
+    }
+    if (!lead.customerId) throw new AppError(400, 'This lead has no linked customer');
+    const data = leadFollowUpUpdateInput.parse(req.body);
+    const customer = await AppDataSource.getRepository(Customer).findOneBy({ id: lead.customerId });
+    if (!customer) throw new AppError(404, 'Linked customer not found');
+    const previous = { followUpType: customer.followUpType, currentStatus: customer.currentStatus };
+    customer.followUpType = data.followUpType;
+    customer.currentStatus = data.currentStatus;
+    await AppDataSource.getRepository(Customer).save(customer);
+    await auditLead(req.auth?.id, AuditAction.STATUS_CHANGE, lead.id, {
+      followUpType: { from: previous.followUpType ?? null, to: data.followUpType },
+      currentStatus: { from: previous.currentStatus ?? null, to: data.currentStatus },
+    });
+    res.json({ success: true, message: 'Lead follow-up updated successfully', data: { leadId: lead.id, ...data } });
+  } catch (error) { next(error); }
 };
 export const assignLead: RequestHandler = async (req, res, next) => { try { const assignedToId = z.object({ assignedToId: z.string().uuid() }).parse(req.body).assignedToId; const lead = await AppDataSource.getRepository(Lead).findOneBy({ id: String(req.params.id) }); if (!lead) throw new AppError(404, 'Lead not found'); await validateReferences({ ...lead, assignedToId, requiredAmount: Number(lead.requiredAmount) } as z.infer<typeof leadInput>); lead.assignedToId = assignedToId; lead.status = LeadStatus.ASSIGNED; await AppDataSource.getRepository(Lead).save(lead); await auditLead(req.auth?.id, AuditAction.ASSIGN, lead.id, { assignedToId, status: lead.status }); res.json({ success: true, message: 'Lead assigned successfully', data: lead }); } catch (e) { next(e); } };
 export const updateLeadStatus: RequestHandler = async (req, res, next) => { try { const status = z.object({ status: z.nativeEnum(LeadStatus) }).parse(req.body).status; const lead = await AppDataSource.getRepository(Lead).findOneBy({ id: String(req.params.id) }); if (!lead) throw new AppError(404, 'Lead not found'); lead.status = status; await AppDataSource.getRepository(Lead).save(lead); await auditLead(req.auth?.id, AuditAction.STATUS_CHANGE, lead.id, { status }); res.json({ success: true, message: 'Lead status updated successfully', data: lead }); } catch (e) { next(e); } };

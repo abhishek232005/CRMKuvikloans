@@ -86,6 +86,11 @@ function validateWorkflow(data: { followUpType?: keyof typeof CUSTOMER_FOLLOW_UP
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Follow-up type and current status must be supplied together' });
   }
 }
+/** Paired workflow fields used when updating the customer linked to a shared lead. */
+export const leadFollowUpUpdateInput = z.object({
+  followUpType: z.enum(Object.keys(CUSTOMER_FOLLOW_UP_STATUSES) as [keyof typeof CUSTOMER_FOLLOW_UP_STATUSES, ...(keyof typeof CUSTOMER_FOLLOW_UP_STATUSES)[]]),
+  currentStatus: z.string().min(1).max(80),
+}).superRefine(validateWorkflow);
 function validateCustomLoanType(data: { preferredLoanType?: string; loanPurpose?: string }, ctx: z.RefinementCtx) {
   if (data.preferredLoanType === 'Other' && !data.loanPurpose?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['loanPurpose'], message: 'Enter the custom loan type' });
 }

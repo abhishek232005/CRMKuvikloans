@@ -120,12 +120,20 @@ crmRouter.get(
   controller.getLead,
 );
 crmRouter.get("/leads/:id/shareable-employees", requirePermission("leads.share"), controller.ensureLeadAccess, controller.listShareableEmployees);
+crmRouter.get("/leads/:id/shares", requirePermission("leads.share"), controller.ensureLeadAccess, controller.listLeadShares);
 crmRouter.post("/leads/:id/shares", requirePermission("leads.share"), controller.ensureLeadAccess, controller.shareLead);
+crmRouter.delete("/leads/:id/shares/:shareId", requirePermission("leads.share"), controller.ensureLeadAccess, controller.revokeLeadShare);
 crmRouter.put(
   "/leads/:id",
   requirePermission("leads.update"),
   controller.ensureLeadAccess,
   controller.updateLead,
+);
+crmRouter.patch(
+  "/leads/:id/follow-up",
+  requirePermission("leads.view"),
+  controller.ensureLeadAccess,
+  controller.updateLeadFollowUp,
 );
 crmRouter.post(
   "/leads/:id/assign",

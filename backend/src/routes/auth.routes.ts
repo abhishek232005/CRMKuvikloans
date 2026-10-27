@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import * as controller from '../controllers/auth.controller';
 import { authenticate, requireSuperAdmin } from '../middleware/auth.middleware';
 export const authRouter = Router();
-const limiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false });
+const limiter = rateLimit({ windowMs: 15 * 60_000, limit: process.env.NODE_ENV === 'test' ? 100 : 10, standardHeaders: 'draft-7', legacyHeaders: false });
 authRouter.post('/login', limiter, controller.login);
 authRouter.post('/refresh', controller.refresh);
 authRouter.post('/logout', authenticate, controller.logout);
