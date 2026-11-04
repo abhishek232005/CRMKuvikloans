@@ -141,7 +141,14 @@ function CustomerForm({ edit = false }: { edit?: boolean }) {
     setIsSubmitting(true);
     try {
       if (edit) await api.put(`/customers/${id}`, customerPayload(values, true));
-      else await api.post('/customers', customerPayload(values, false));
+      else {
+        const duplicate = await api.get('/customers/check-enquiry', { params: { mobile: values.mobile.replace(/\D/g, ''), productKey: values.preferredLoanType } });
+        if (duplicate.data.data.duplicate) {
+          setError('This customer already has an enquiry for this product.');
+          return;
+        }
+        await api.post('/customers', customerPayload(values, false));
+      }
       if (edit && customer && customer.lifecycleStatus !== values.lifecycleStatus && can('customers.status')) await api.patch(`/customers/${id}/status`, { lifecycleStatus: values.lifecycleStatus });
       if (!edit) {
         try { sessionStorage.removeItem(draftKey); } catch { /* The saved record is already confirmed by the API. */ }
