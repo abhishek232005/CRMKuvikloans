@@ -38,6 +38,7 @@ import {
   EditApplicationPage,
   NewApplicationPage,
 } from "./pages/ApplicationPages";
+
 function Protected() {
   const { user, loading } = useAuth();
   if (loading)
