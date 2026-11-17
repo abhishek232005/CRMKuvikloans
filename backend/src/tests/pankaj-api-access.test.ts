@@ -13,7 +13,7 @@ describe('Pankaj API page access', () => {
     'denies %s', path => expect((invoke(path).mock.calls[0][0] as { statusCode?: number }).statusCode).toBe(403),
   );
 
-  it.each(['/customers', '/customers/record-id', '/leads', '/leads/record-id', '/reference-data', '/customer-reference-data'])(
+  it.each(['/customers', '/customers/record-id', '/leads', '/leads/record-id', '/reference-data', '/customer-reference-data', '/dashboard/performance/me'])(
     'allows CRM route %s through the page gate', path => expect(invoke(path)).toHaveBeenCalledWith(),
   );
 

@@ -158,6 +158,17 @@ export class User extends SoftDeleteEntity {
   team?: Team;
 }
 
+/** Monthly, employee-specific goals. A missing row deliberately means no target. */
+@Entity("employee_monthly_targets")
+@Unique(["userId", "month"])
+export class EmployeeMonthlyTarget extends UuidEntity {
+  @Index() @Column({ name: "user_id", type: "char", length: 36 }) userId!: string;
+  @Index() @Column({ type: "date" }) month!: string;
+  @Column({ name: "customer_target", type: "int", unsigned: true, default: 0 }) customerTarget!: number;
+  @Column({ name: "lead_target", type: "int", unsigned: true, default: 0 }) leadTarget!: number;
+  @ManyToOne(() => User) @JoinColumn({ name: "user_id" }) user!: User;
+}
+
 @Entity("user_roles")
 @Unique(["userId", "roleId"])
 export class UserRole extends UuidEntity {

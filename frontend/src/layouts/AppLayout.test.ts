@@ -16,4 +16,14 @@ describe('role navigation', () => {
     const items = getNavigation(permission => granted.has(permission), false, false);
     expect(items.map(item => item.to)).toEqual(['/dashboard', '/leads', '/eligibility']);
   });
+
+  it('keeps Team Performance separate from the operational dashboard for admins', () => {
+    const granted = new Set(['reports.view', 'customers.view']);
+    const items = getNavigation(permission => granted.has(permission), false, true);
+    expect(items.slice(0, 3)).toEqual([
+      { to: '/dashboard', label: 'Dashboard' },
+      { to: '/team-performance', label: 'Team Performance' },
+      { to: '/customers', label: 'Customers' },
+    ]);
+  });
 });

@@ -48,7 +48,7 @@ async function run() {
     const product = await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ status: RecordStatus.ACTIVE });
     const customers = await AppDataSource.getRepository(Customer).save(employees.map((user, i) => ({ businessId: `${prefix}-C${i}`, fullName: `QA Ownership ${i}`, mobile: `8${Date.now().toString().slice(-9)}${i}`, createdByUserId: user.id })));
     customerIds.push(...customers.map(customer => customer.id));
-    const leads = await AppDataSource.getRepository(Lead).save(customers.map((customer, i) => ({ businessId: `${prefix}-L${i}`, customerId: customer.id, assignedToId: employees[i].id, productId: product.id, requiredAmount: '10000.00', status: LeadStatus.NEW })));
+    const leads = await AppDataSource.getRepository(Lead).save(customers.map((customer, i) => ({ businessId: `${prefix}-L${i}`, customerId: customer.id, createdByUserId: employees[i].id, assignedToId: employees[i].id, productId: product.id, requiredAmount: '10000.00', status: LeadStatus.NEW })));
     leadIds.push(...leads.map(lead => lead.id));
     const applications = await AppDataSource.getRepository(LoanApplication).save(customers.map((customer, i) => ({ businessId: `${prefix}-A${i}`, customerId: customer.id, leadId: leads[i].id, productId: product.id, assignedRmId: employees[i].id, requestedAmount: '10000.00', status: ApplicationStatus.DRAFT })));
     applicationIds.push(...applications.map(application => application.id));
@@ -213,6 +213,9 @@ async function run() {
     assert.equal((await get('/applications?limit=100', employees[0])).status, 403);
     const customerAfterAssignment = await AppDataSource.getRepository(Customer).findOneByOrFail({ id: customerIds[0] });
     assert.equal(customerAfterAssignment.intakeLeadId, leadIds[0]);
+    assert.equal(customerAfterAssignment.createdByUserId, employees[0].id);
+    const leadAfterAssignment = await AppDataSource.getRepository(Lead).findOneByOrFail({ id: leadIds[1] });
+    assert.equal(leadAfterAssignment.createdByUserId, employees[1].id);
 
     const deactivate = await adminRequest(`/users/${employees[1].id}`, 'PUT', { status: RecordStatus.INACTIVE }); assert.equal(deactivate.status, 200);
     const inactiveLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[1].email, password: 'Initial-Password-123' }) }); assert.equal(inactiveLogin.status, 401);

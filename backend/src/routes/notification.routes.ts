@@ -5,7 +5,9 @@ import * as notifications from '../controllers/notification.controller';
 import { sendWhatsAppTest } from '../controllers/whatsapp-test.controller';
 
 export const notificationRouter = Router();
-notificationRouter.use(authenticate, requireNotificationAdmin);
-notificationRouter.get('/notifications', notifications.listMyNotifications);
-notificationRouter.patch('/notifications/:id/read', notifications.markNotificationRead);
-notificationRouter.post('/notifications/test-whatsapp', sendWhatsAppTest);
+// This router is mounted at /api/v1 alongside every other protected module.
+// Keep the notification-admin guard on notification endpoints only; a router-
+// wide guard here would incorrectly reject unrelated routes such as dashboards.
+notificationRouter.get('/notifications', authenticate, requireNotificationAdmin, notifications.listMyNotifications);
+notificationRouter.patch('/notifications/:id/read', authenticate, requireNotificationAdmin, notifications.markNotificationRead);
+notificationRouter.post('/notifications/test-whatsapp', authenticate, requireNotificationAdmin, sendWhatsAppTest);

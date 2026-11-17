@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { formatRoleCode } from './role-code';
-import { DashboardContent } from '../components/DashboardContent';
+import { MyPerformanceDashboard, TeamPerformanceDashboard } from '../components/DashboardContent';
+import { OperationalDashboard } from '../components/OperationalDashboard';
 import { useAuth } from '../context/AuthContext';
 import { Link } from 'react-router-dom';
 
@@ -11,7 +12,15 @@ type Permission = { id: string; code: string; module: string; name: string };
 type User = { id: string; firstName: string; lastName?: string | null; email: string; mobile?: string | null; roles: string[]; roleIds: string[]; status: string };
 const field = 'rounded border border-slate-300 p-2.5';
 const button = 'rounded bg-brand px-4 py-2 font-semibold text-white disabled:opacity-50';
-export function DashboardPage() { const { can } = useAuth(); return can('reports.view') ? <DashboardContent /> : <section className="space-y-4"><div><h1 className="text-2xl font-bold">Your workspace</h1><p className="mt-2 text-slate-600">Open your Customers, Leads or Applications to continue your work.</p></div><div className="flex flex-wrap gap-3">{can('customers.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/customers">Customers</Link>}{can('leads.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/leads">Leads</Link>}{can('applications.view') && <Link className="rounded bg-brand px-4 py-2 font-semibold text-white" to="/applications">Applications</Link>}</div></section>; }
+export function DashboardPage() {
+  const { user, can } = useAuth();
+  const isAdmin = Boolean(user?.roles.some(role => ['super_admin', 'master_admin'].includes(role)));
+  if (isAdmin && can('reports.view')) return <OperationalDashboard />;
+  if (can('customers.view') || can('leads.view')) return <MyPerformanceDashboard />;
+  return <section className="rounded-xl border border-amber-200 bg-amber-50 p-6"><h1 className="text-xl font-bold">Dashboard access is unavailable</h1><p className="mt-2 text-sm text-slate-700">Your role does not include CRM reporting permissions.</p></section>;
+}
+
+export function TeamPerformancePage() { return <TeamPerformanceDashboard />; }
 export function SettingsPage() {
   const { logout, user } = useAuth();
   const isMasterAdmin = Boolean(user?.roles.includes('master_admin'));

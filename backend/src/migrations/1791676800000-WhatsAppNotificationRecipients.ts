@@ -4,6 +4,8 @@ export class WhatsAppNotificationRecipients1791676800000 implements MigrationInt
   name = 'WhatsAppNotificationRecipients1791676800000';
 
   async up(queryRunner: QueryRunner): Promise<void> {
+    // Preserve an existing table created before migration history was recorded.
+    if (await queryRunner.hasTable('whatsapp_notification_recipients')) return;
     await queryRunner.query(`CREATE TABLE whatsapp_notification_recipients (
       id CHAR(36) NOT NULL,
       created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),

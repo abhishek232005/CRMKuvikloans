@@ -1,6 +1,6 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, Relation, Unique } from 'typeorm';
 import { CustomerLifecycleStatus, LeadStatus, ProductCategory, RecordStatus } from '../constants/enums';
-import { SoftDeleteEntity } from './base.entity';
+import { SoftDeleteEntity, UuidEntity } from './base.entity';
 import { Branch, User } from './access.entities';
 
 @Entity('lead_sources')
@@ -96,6 +96,16 @@ export class Customer extends SoftDeleteEntity {
   @ManyToOne(() => Lead) @JoinColumn({ name: 'intake_lead_id' }) intakeLead?: Relation<Lead>;
 }
 
+/** Forward-only database key for duplicate enquiry prevention; legacy rows are not backfilled. */
+@Entity('customer_enquiry_keys')
+@Unique(['normalizedMobile', 'productKey'])
+export class CustomerEnquiryKey extends UuidEntity {
+  @Index({ unique: true }) @Column({ name: 'customer_id', type: 'char', length: 36 }) customerId!: string;
+  @Index() @Column({ name: 'normalized_mobile', length: 20 }) normalizedMobile!: string;
+  @Index() @Column({ name: 'product_key', length: 80 }) productKey!: string;
+  @ManyToOne(() => Customer) @JoinColumn({ name: 'customer_id' }) customer!: Customer;
+}
+
 @Entity('lenders')
 export class Lender extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Index({ unique: true }) @Column({ length: 50 }) code!: string; @Column({ length: 180 }) name!: string; @Column({ name: 'contact_person', length: 120, nullable: true }) contactPerson?: string; @Column({ length: 180, nullable: true }) email?: string; @Column({ length: 20, nullable: true }) phone?: string; @Column({ name: 'min_loan_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) minLoanAmount?: string; @Column({ name: 'max_loan_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) maxLoanAmount?: string; @Column({ type: 'json', nullable: true }) geography?: string[]; @Column({ type: 'text', nullable: true }) notes?: string; @Column({ type: 'enum', enum: RecordStatus, default: RecordStatus.ACTIVE }) status!: RecordStatus; }
 
@@ -106,7 +116,7 @@ export class LenderProduct extends SoftDeleteEntity { @Column({ name: 'lender_id
 export class ProductPolicy extends SoftDeleteEntity { @Column({ name: 'lender_product_id', type: 'char', length: 36 }) lenderProductId!: string; @Column({ length: 120 }) name!: string; @Column({ type: 'json' }) rules!: Record<string, unknown>; @ManyToOne(() => LenderProduct) @JoinColumn({ name: 'lender_product_id' }) lenderProduct!: LenderProduct; }
 
 @Entity('leads')
-export class Lead extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Index() @Column({ name: 'customer_id', type: 'char', length: 36, nullable: true }) customerId?: string; @Column({ name: 'source_id', type: 'char', length: 36, nullable: true }) sourceId?: string; @Column({ name: 'campaign_id', type: 'char', length: 36, nullable: true }) campaignId?: string; @Column({ name: 'product_id', type: 'char', length: 36, nullable: true }) productId?: string | null; @Index() @Column({ name: 'assigned_to_id', type: 'char', length: 36, nullable: true }) assignedToId?: string; @Index() @Column({ type: 'enum', enum: LeadStatus, default: LeadStatus.NEW }) status!: LeadStatus; @Column({ name: 'required_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) requiredAmount?: string; @Column({ type: 'json', nullable: true }) snapshot?: Record<string, unknown>; @ManyToOne(() => Customer) @JoinColumn({ name: 'customer_id' }) customer?: Customer; @ManyToOne(() => LeadSource) @JoinColumn({ name: 'source_id' }) source?: LeadSource; @ManyToOne(() => Campaign) @JoinColumn({ name: 'campaign_id' }) campaign?: Campaign; @ManyToOne(() => LoanProduct) @JoinColumn({ name: 'product_id' }) product?: LoanProduct; @ManyToOne(() => User) @JoinColumn({ name: 'assigned_to_id' }) assignedTo?: User; }
+export class Lead extends SoftDeleteEntity { @Index({ unique: true }) @Column({ name: 'business_id', length: 30 }) businessId!: string; @Index() @Column({ name: 'customer_id', type: 'char', length: 36, nullable: true }) customerId?: string; @Column({ name: 'source_id', type: 'char', length: 36, nullable: true }) sourceId?: string; @Column({ name: 'campaign_id', type: 'char', length: 36, nullable: true }) campaignId?: string; @Column({ name: 'product_id', type: 'char', length: 36, nullable: true }) productId?: string | null; @Index() @Column({ name: 'created_by_user_id', type: 'char', length: 36, nullable: true }) createdByUserId?: string; @Index() @Column({ name: 'assigned_to_id', type: 'char', length: 36, nullable: true }) assignedToId?: string; @Index() @Column({ type: 'enum', enum: LeadStatus, default: LeadStatus.NEW }) status!: LeadStatus; @Column({ name: 'required_amount', type: 'decimal', precision: 15, scale: 2, nullable: true }) requiredAmount?: string; @Column({ type: 'json', nullable: true }) snapshot?: Record<string, unknown>; @ManyToOne(() => Customer) @JoinColumn({ name: 'customer_id' }) customer?: Customer; @ManyToOne(() => LeadSource) @JoinColumn({ name: 'source_id' }) source?: LeadSource; @ManyToOne(() => Campaign) @JoinColumn({ name: 'campaign_id' }) campaign?: Campaign; @ManyToOne(() => LoanProduct) @JoinColumn({ name: 'product_id' }) product?: LoanProduct; @ManyToOne(() => User) @JoinColumn({ name: 'created_by_user_id' }) createdBy?: User; @ManyToOne(() => User) @JoinColumn({ name: 'assigned_to_id' }) assignedTo?: User; }
 
 /** Immutable access grant: it never changes ownership or assignment of the Lead. */
 @Entity('lead_shares')

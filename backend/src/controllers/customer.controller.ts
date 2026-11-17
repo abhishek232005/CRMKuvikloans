@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AppDataSource } from '../config/data-source';
 import { Branch, Role, User } from '../entities/access.entities';
 import { CustomerActivity, CustomerDocument, CustomerNote } from '../entities/customer-management.entities';
-import { Campaign, Customer, Lead, LeadSource, LoanProduct } from '../entities/crm.entities';
+import { Campaign, Customer, CustomerEnquiryKey, Lead, LeadSource, LoanProduct } from '../entities/crm.entities';
 import { Disbursement, LoanApplication } from '../entities/lifecycle.entities';
 import { AuditLog, FollowUp, Task } from '../entities/work-finance.entities';
 import { ApplicationStatus, AuditAction, CustomerLifecycleStatus, DisbursementStatus, LeadStatus, RecordStatus } from '../constants/enums';
@@ -158,8 +158,13 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
         lifecycleStatus: (lifecycleStatus as CustomerLifecycleStatus | undefined) ?? CustomerLifecycleStatus.ASSIGNED, createdByUserId: req.auth?.id,
         businessId: await nextBusinessId(manager, 'customer'),
       }));
+      await manager.getRepository(CustomerEnquiryKey).save(manager.getRepository(CustomerEnquiryKey).create({
+        customerId: customer.id,
+        normalizedMobile: normalizeMobile(customer.mobile),
+        productKey: data.preferredLoanType,
+      }));
       const lead = await manager.getRepository(Lead).save(manager.getRepository(Lead).create({
-        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, productId: preferredProductId, assignedToId: req.auth?.id,
+        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, productId: preferredProductId, createdByUserId: req.auth?.id, assignedToId: req.auth?.id,
         status: LeadStatus.ASSIGNED, requiredAmount: decimal(data.requestedLoanAmount),
         snapshot: remark?.trim() ? { notes: remark.trim() } : undefined,
       }));

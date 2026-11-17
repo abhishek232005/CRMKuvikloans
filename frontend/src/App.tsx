@@ -5,6 +5,7 @@ import {
   DashboardPage,
   RolesPage,
   SettingsPage,
+  TeamPerformancePage,
   UsersPage,
 } from "./pages/AdminPages";
 import {
@@ -62,8 +63,7 @@ function AdminSettingsOnly() {
 function PermissionOnly({ permission, children }: { permission: string; children: React.ReactNode }) {
   const { can } = useAuth();
   if (can(permission)) return <>{children}</>;
-  const destination = can('reports.view') ? '/dashboard'
-    : can('customers.view') ? '/customers'
+  const destination = can('customers.view') ? '/dashboard'
     : can('leads.view') ? '/leads'
     : can('applications.view') ? '/applications'
     : can('products.manage') ? '/products'
@@ -79,8 +79,7 @@ function DefaultRouteRedirect() {
   const { user } = useAuth();
   const { can } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
-  const destination = can('reports.view') ? '/dashboard'
-    : can('customers.view') ? '/customers'
+  const destination = can('customers.view') ? '/dashboard'
     : can('leads.view') ? '/leads'
     : can('applications.view') ? '/applications'
     : can('products.manage') ? '/products'
@@ -109,8 +108,8 @@ export default function App() {
             <Route path="/leads/new" element={<PermissionOnly permission="leads.create"><NewLeadPage /></PermissionOnly>} />
             <Route path="/leads/:id/edit" element={<PermissionOnly permission="leads.update"><EditLeadPage /></PermissionOnly>} />
             <Route path="/leads/:id" element={<PermissionOnly permission="leads.view"><LeadDetailPage /></PermissionOnly>} />
+            <Route path="/dashboard" element={<PermissionOnly permission="customers.view"><DashboardPage /></PermissionOnly>} />
             <Route element={<AdminModulesOnly />}>
-            <Route path="/dashboard" element={<PermissionOnly permission="reports.view"><DashboardPage /></PermissionOnly>} />
             <Route path="/applications" element={<PermissionOnly permission="applications.view"><ApplicationsPage /></PermissionOnly>} />
             <Route path="/applications/new" element={<PermissionOnly permission="applications.create"><NewApplicationPage /></PermissionOnly>} />
             <Route path="/applications/:id/edit" element={<PermissionOnly permission="applications.update"><EditApplicationPage /></PermissionOnly>} />
@@ -127,6 +126,7 @@ export default function App() {
             <Route path="/roles" element={<PermissionOnly permission="roles.view"><RolesPage /></PermissionOnly>} />
             </Route>
             <Route element={<AdminSettingsOnly />}>
+              <Route path="/team-performance" element={<TeamPerformancePage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Route>

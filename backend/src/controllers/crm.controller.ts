@@ -296,6 +296,7 @@ export const createLead: RequestHandler = async (req, res, next) => {
         .getRepository(Lead)
         .save({
           ...leadData,
+          createdByUserId: req.auth?.id,
           requiredAmount: data.requiredAmount.toFixed(2),
           businessId: await nextBusinessId(manager, "lead"),
           snapshot:

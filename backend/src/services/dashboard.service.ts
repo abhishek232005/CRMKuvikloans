@@ -13,6 +13,10 @@ import {
 } from "../entities/lifecycle.entities";
 import { AuditLog } from "../entities/work-finance.entities";
 import type { DashboardRange } from "../utils/dashboard-range";
+import type { AuthenticatedUser } from "./auth.service";
+import { scopeCustomers, scopeLeads } from "./ownership-scope";
+import { EmployeeMonthlyTarget, Role, User, UserRole } from "../entities/access.entities";
+import { RecordStatus } from "../constants/enums";
 
 type CountRow = { value: string | null; count: string };
 
@@ -368,4 +372,104 @@ export async function getDashboardOverview(
     ].map(([label, count]) => ({ label, count: Number(count) })),
     activity: { available: includeAudit, items: recentActivity },
   };
+}
+
+type PerformanceMonth = { month: string; startsAt: Date; endsAt: Date; previousStartsAt: Date; previousEndsAt: Date };
+const KOLKATA_OFFSET_MS = 330 * 60 * 1000;
+const count = async (query: SelectQueryBuilder<ObjectLiteral>) => query.getCount();
+const asNumber = (value: string | number | null | undefined) => Number(value ?? 0);
+
+export function resolvePerformanceMonth(value?: string): PerformanceMonth {
+  const nowInKolkata = new Date(Date.now() + KOLKATA_OFFSET_MS);
+  const month = value && /^\d{4}-\d{2}$/.test(value) ? value : nowInKolkata.toISOString().slice(0, 7);
+  const [year, monthNumber] = month.split("-").map(Number);
+  const kolkataMidnight = (y: number, m: number) => new Date(Date.UTC(y, m, 1) - KOLKATA_OFFSET_MS);
+  const startsAt = kolkataMidnight(year, monthNumber - 1);
+  const endsAt = kolkataMidnight(year, monthNumber);
+  const previousStartsAt = kolkataMidnight(year, monthNumber - 2);
+  return { month, startsAt, endsAt, previousStartsAt, previousEndsAt: startsAt };
+}
+
+function customerQuery(auth: AuthenticatedUser) {
+  const query = AppDataSource.getRepository(Customer).createQueryBuilder("customer");
+  scopeCustomers(query, auth);
+  return query;
+}
+function leadQuery(auth: AuthenticatedUser) {
+  const query = AppDataSource.getRepository(Lead).createQueryBuilder("lead").leftJoin("lead.customer", "customer");
+  scopeLeads(query, auth);
+  return query;
+}
+function during<T extends ObjectLiteral>(query: SelectQueryBuilder<T>, alias: string, startsAt: Date, endsAt: Date) {
+  return query.andWhere(`${alias}.created_at >= :startsAt AND ${alias}.created_at < :endsAt`, { startsAt, endsAt });
+}
+function grouped<T extends ObjectLiteral>(query: SelectQueryBuilder<T>, column: string) {
+  return query.select(column, "label").addSelect("COUNT(*)", "count").groupBy(column).orderBy("count", "DESC").getRawMany<{ label: string; count: string }>();
+}
+function progress(achieved: number, target?: number) {
+  if (target === undefined || target <= 0) return { target: null, achieved, percent: null, remaining: null };
+  return { target, achieved, percent: Math.min(100, Math.round((achieved / target) * 100)), remaining: Math.max(0, target - achieved) };
+}
+function kolkataTodayRange(now = new Date()) {
+  const local = new Date(now.getTime() + KOLKATA_OFFSET_MS);
+  const startsAt = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - KOLKATA_OFFSET_MS);
+  return { startsAt, endsAt: new Date(startsAt.getTime() + 86_400_000) };
+}
+
+export async function getMyPerformance(auth: AuthenticatedUser, period: PerformanceMonth) {
+  const monthFilter = (query: SelectQueryBuilder<any>, alias: string) => during(query, alias, period.startsAt, period.endsAt);
+  const [customers, leads, createdCustomers, assignedCustomers, createdLeads, assignedLeads, newCustomers, newLeads, priorCustomers, priorLeads, customerStatus, leadStatus, unknownLeadCreators, target] = await Promise.all([
+    count(customerQuery(auth)), count(leadQuery(auth)),
+    count(monthFilter(customerQuery(auth).andWhere("customer.created_by_user_id = :id", { id: auth.id }), "customer")),
+    count(customerQuery(auth).andWhere("customer.assigned_rm_id = :id", { id: auth.id })),
+    count(monthFilter(leadQuery(auth).andWhere("lead.created_by_user_id = :id", { id: auth.id }), "lead")),
+    count(leadQuery(auth).andWhere("lead.assigned_to_id = :id", { id: auth.id })),
+    count(monthFilter(customerQuery(auth), "customer")), count(monthFilter(leadQuery(auth), "lead")),
+    count(during(customerQuery(auth), "customer", period.previousStartsAt, period.previousEndsAt)), count(during(leadQuery(auth), "lead", period.previousStartsAt, period.previousEndsAt)),
+    grouped(customerQuery(auth), "customer.lifecycle_status"), grouped(leadQuery(auth), "lead.status"),
+    count(leadQuery(auth).andWhere("lead.created_by_user_id IS NULL")),
+    AppDataSource.getRepository(EmployeeMonthlyTarget).findOneBy({ userId: auth.id, month: `${period.month}-01` }),
+  ]);
+  const weeks = await Promise.all([0, 1, 2, 3, 4].map(async index => {
+    const start = new Date(period.startsAt); start.setUTCDate(start.getUTCDate() + index * 7);
+    const end = index === 4 || new Date(start.getTime() + 7 * 86400000) > period.endsAt ? period.endsAt : new Date(start.getTime() + 7 * 86400000);
+    return Promise.all([count(during(customerQuery(auth), "customer", start, end)), count(during(leadQuery(auth), "lead", start, end))]);
+  }));
+  const today = kolkataTodayRange();
+  const [todayCustomers, todayLeads] = await Promise.all([count(during(customerQuery(auth), "customer", today.startsAt, today.endsAt)), count(during(leadQuery(auth), "lead", today.startsAt, today.endsAt))]);
+  return {
+    month: period.month,
+    kpis: { customers, leads, createdCustomers, assignedCustomers, createdLeads, assignedLeads, customerChange: newCustomers - priorCustomers, leadChange: newLeads - priorLeads },
+    targets: { customers: progress(createdCustomers, target?.customerTarget), leads: progress(createdLeads, target?.leadTarget) },
+    customerStatus: customerStatus.map(row => ({ label: row.label, count: asNumber(row.count) })),
+    leadStatus: leadStatus.map(row => ({ label: row.label, count: asNumber(row.count) })),
+    trend: weeks.map(([customerCount, leadCount], index) => ({ label: `Week ${index + 1}`, customers: customerCount, leads: leadCount })),
+    activity: { todayCustomers, todayLeads, monthCustomers: newCustomers, monthLeads: newLeads },
+    dataQuality: { unknownLeadCreators, message: unknownLeadCreators ? "Some legacy leads have no recorded creator and are excluded from Created by Me metrics." : null },
+  };
+}
+
+export async function getAdminPerformance(period: PerformanceMonth, search?: string) {
+  const users = await AppDataSource.getRepository(User).createQueryBuilder("user").where("user.status = :status", { status: RecordStatus.ACTIVE }).andWhere("user.deleted_at IS NULL").andWhere(search ? "CONCAT(user.first_name, ' ', COALESCE(user.last_name, '')) LIKE :search" : "1=1", search ? { search: `%${search}%` } : {}).getMany();
+  const roleRows = await AppDataSource.getRepository(UserRole).createQueryBuilder("membership").innerJoin(Role, "role", "role.id = membership.role_id").select(["membership.user_id AS userId", "role.name AS roleName"]).getRawMany<{ userId: string; roleName: string }>();
+  const targetRows = await AppDataSource.getRepository(EmployeeMonthlyTarget).findBy({ month: `${period.month}-01` });
+  const targetByUser = new Map(targetRows.map(row => [row.userId, row]));
+  const rows = await Promise.all(users.map(async user => {
+    const [customersCreated, customersAssigned, leadsCreated, leadsAssigned] = await Promise.all([
+      count(during(AppDataSource.getRepository(Customer).createQueryBuilder("customer").where("customer.created_by_user_id = :id", { id: user.id }), "customer", period.startsAt, period.endsAt)),
+      count(AppDataSource.getRepository(Customer).createQueryBuilder("customer").where("customer.assigned_rm_id = :id", { id: user.id })),
+      count(during(AppDataSource.getRepository(Lead).createQueryBuilder("lead").where("lead.created_by_user_id = :id", { id: user.id }), "lead", period.startsAt, period.endsAt)),
+      count(AppDataSource.getRepository(Lead).createQueryBuilder("lead").where("lead.assigned_to_id = :id", { id: user.id })),
+    ]);
+    const target = targetByUser.get(user.id);
+    return { id: user.id, name: `${user.firstName} ${user.lastName ?? ""}`.trim(), role: roleRows.filter(item => item.userId === user.id).map(item => item.roleName).join(", ") || "—", customersCreated, customersAssigned, leadsCreated, leadsAssigned, customerTarget: target?.customerTarget ?? null, leadTarget: target?.leadTarget ?? null, customerAchievement: progress(customersCreated, target?.customerTarget).percent, leadAchievement: progress(leadsCreated, target?.leadTarget).percent };
+  }));
+  const totals = rows.reduce((sum, row) => ({ employees: sum.employees + 1, customers: sum.customers + row.customersCreated, leads: sum.leads + row.leadsCreated, customerTarget: sum.customerTarget + (row.customerTarget ?? 0), leadTarget: sum.leadTarget + (row.leadTarget ?? 0) }), { employees: 0, customers: 0, leads: 0, customerTarget: 0, leadTarget: 0 });
+  return { month: period.month, summary: { ...totals, customerAchievement: totals.customerTarget ? Math.round(totals.customers / totals.customerTarget * 100) : null, leadAchievement: totals.leadTarget ? Math.round(totals.leads / totals.leadTarget * 100) : null }, employees: rows };
+}
+
+export async function setMonthlyTarget(userId: string, month: string, customerTarget: number, leadTarget: number) {
+  const repository = AppDataSource.getRepository(EmployeeMonthlyTarget);
+  const existing = await repository.findOneBy({ userId, month: `${month}-01` });
+  return repository.save(existing ? { ...existing, customerTarget, leadTarget } : { userId, month: `${month}-01`, customerTarget, leadTarget });
 }

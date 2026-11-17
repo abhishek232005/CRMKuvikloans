@@ -5,6 +5,9 @@ export class WhatsAppNotificationOutbox1791158400000 implements MigrationInterfa
 
   async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query("ALTER TABLE audit_logs MODIFY action ENUM('create','update','delete','login','logout','assign','status_change','verify','approve','payout','view') NOT NULL");
+    // Some established test databases contain this table but lack the migration
+    // ledger row. Preserve that schema and let TypeORM record the migration.
+    if (await queryRunner.hasTable('whatsapp_notification_logs')) return;
     await queryRunner.query(`CREATE TABLE whatsapp_notification_logs (
       id CHAR(36) NOT NULL,
       created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),

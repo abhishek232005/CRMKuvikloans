@@ -3,8 +3,9 @@ import * as controller from '../controllers/application.controller';
 import { authenticate, denyEmployee, requireAnyPermission, requirePermission } from '../middleware/auth.middleware';
 
 export const applicationRouter = Router();
-applicationRouter.use(authenticate);
-applicationRouter.use(denyEmployee);
+// This router is mounted at /api/v1 with other modules. Scope the application
+// guard to its own path so it cannot block dashboards or later routers.
+applicationRouter.use('/applications', authenticate, denyEmployee);
 applicationRouter.param('id', controller.ensureApplicationAccess);
 applicationRouter.get('/applications/reference-data', requireAnyPermission('applications.view', 'applications.create', 'applications.update'), controller.referenceData);
 applicationRouter.get('/applications/product-fields/:productId', requireAnyPermission('applications.create', 'applications.update'), controller.productFields);

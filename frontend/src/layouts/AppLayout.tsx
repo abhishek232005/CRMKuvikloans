@@ -8,11 +8,13 @@ import type { ToastKind } from '../components/toast';
 export type NavigationItem = { to: string; label: string };
 export function getNavigation(can: (permission: string) => boolean, employee: boolean, isAdmin: boolean): NavigationItem[] {
   if (employee) return [
+    ...(can('customers.view') ? [{ to: '/dashboard', label: 'My Performance' }] : []),
     ...(can('customers.view') ? [{ to: '/customers', label: 'Customers' }] : []),
     ...(can('leads.view') ? [{ to: '/leads', label: 'Leads' }] : []),
   ];
   return [
     ...(can('reports.view') ? [{ to: '/dashboard', label: 'Dashboard' }] : []),
+    ...(isAdmin ? [{ to: '/team-performance', label: 'Team Performance' }] : []),
     ...(can('customers.view') ? [{ to: '/customers', label: 'Customers' }] : []),
     ...(can('leads.view') ? [{ to: '/leads', label: 'Leads' }] : []),
     ...(can('eligibility.view') ? [{ to: '/eligibility', label: 'Eligibility' }] : []),
