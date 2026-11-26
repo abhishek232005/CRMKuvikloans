@@ -1,4 +1,6 @@
 import type { RequestHandler } from 'express';
+import { In, type SelectQueryBuilder } from 'typeorm';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { AppDataSource } from '../config/data-source';
 import { Branch, Role, User } from '../entities/access.entities';
@@ -14,6 +16,7 @@ import { decryptField, encryptField, maskSensitive } from '../utils/field-crypto
 import { CUSTOMER_FOLLOW_UP_STATUSES, CUSTOMER_LOAN_TYPES, customerCreateInput, customerInput, customerUpdateInput } from '../validation/customer.validation';
 import { notifyAuditViewersSafely, ownershipPeople, requireAccessibleCustomer, scopeCustomers } from '../services/customer-ownership.service';
 import { isPankaj, PANKAJ_VISIBLE_EMPLOYEE_EMAILS, scopeLeads } from '../services/ownership-scope';
+import type { AuthenticatedUser } from '../services/auth.service';
 import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
 import { FULLY_DISBURSEMENT_FILTER, resolveCustomerStatusFilter } from '../utils/customer-status-filter';
 
@@ -33,17 +36,70 @@ async function activity(customerId: string, type: string, description: string, c
 async function validateAssignment(branchId?: string, userId?: string) { if (!userId) return; if (!branchId) throw new AppError(400, 'A branch is required when assigning an employee'); const user = await AppDataSource.getRepository(User).findOneBy({ id: userId }); if (!user || user.status !== RecordStatus.ACTIVE || user.branchId !== branchId) throw new AppError(400, 'Assigned employee must be active and belong to the selected branch'); }
 async function duplicateCheck(mobile: string, email?: string, excludeId?: string) { const repo = AppDataSource.getRepository(Customer); const mobileQuery = repo.createQueryBuilder('customer').where("REPLACE(REPLACE(REPLACE(customer.mobile, '-', ''), ' ', ''), '+', '') = :mobile", { mobile: normalizeMobile(mobile) }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) mobileQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await mobileQuery.getOne()) throw new AppError(409, 'A customer with this mobile number already exists'); if (email) { const emailQuery = repo.createQueryBuilder('customer').where('LOWER(customer.email) = :email', { email: email.toLowerCase() }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) emailQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await emailQuery.getOne()) throw new AppError(409, 'A customer with this email already exists'); } }
 const DUPLICATE_ENQUIRY_MESSAGE = 'This customer already has an enquiry for this product.';
-async function hasDuplicateEnquiry(mobile: string, productKey: string, excludeId?: string) {
-  const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer')
+function identityLockName(type: 'mobile' | 'email', value: string) {
+  return `crm-customer-${createHash('sha256').update(`${type}:${value}`).digest('hex').slice(0, 48)}`;
+}
+async function acquireIdentityLocks(queryRunner: import('typeorm').QueryRunner, mobile: string, email?: string) {
+  const lockNames = [identityLockName('mobile', normalizeMobile(mobile)), ...(email ? [identityLockName('email', email.trim().toLowerCase())] : [])].sort();
+  const acquired: string[] = [];
+  for (const name of lockNames) {
+    const result = await queryRunner.query('SELECT GET_LOCK(?, 15) AS acquired', [name]);
+    if (Number(result[0]?.acquired) !== 1) {
+      for (const held of acquired.reverse()) await queryRunner.query('SELECT RELEASE_LOCK(?)', [held]);
+      throw new AppError(503, 'Customer enquiry is being processed. Please retry shortly.');
+    }
+    acquired.push(name);
+  }
+  return async () => { for (const name of acquired.reverse()) await queryRunner.query('SELECT RELEASE_LOCK(?)', [name]); };
+}
+async function findCustomerByIdentity(manager: import('typeorm').EntityManager, mobile: string, email?: string) {
+  const repo = manager.getRepository(Customer);
+  const byMobile = await repo.createQueryBuilder('customer')
     .where("REGEXP_REPLACE(customer.mobile, '[^0-9]', '') = :mobile", { mobile: normalizeMobile(mobile) })
-    .andWhere('COALESCE(customer.preferred_loan_type, customer.preferred_product_id) = :productKey', { productKey });
-  if (excludeId) query.andWhere('customer.id != :excludeId', { excludeId });
-  return query.getExists();
+    .orderBy('customer.createdAt', 'DESC').addOrderBy('customer.updatedAt', 'DESC').getOne();
+  if (byMobile) return byMobile;
+  return email ? repo.createQueryBuilder('customer')
+    .where('LOWER(TRIM(customer.email)) = :email', { email: email.trim().toLowerCase() })
+    .orderBy('customer.createdAt', 'DESC').addOrderBy('customer.updatedAt', 'DESC').getOne() : null;
+}
+async function findRelatedCustomerIds(manager: import('typeorm').EntityManager, customer: Pick<Customer, 'mobile' | 'email'>) {
+  const mobile = normalizeMobile(customer.mobile);
+  const email = customer.email?.trim().toLowerCase();
+  const query = manager.getRepository(Customer).createQueryBuilder('relatedCustomer')
+    .select('relatedCustomer.id', 'id')
+    .where('relatedCustomer.deleted_at IS NULL')
+    .andWhere('(REGEXP_REPLACE(relatedCustomer.mobile, \'[^0-9]\', \'\') = :mobile OR (:email IS NOT NULL AND LOWER(TRIM(relatedCustomer.email)) = :email))', { mobile, email: email || null });
+  const rows = await query.getRawMany<{ id: string }>();
+  return [...new Set(rows.map(row => row.id))];
+}
+function groupCustomerIdentities(query: SelectQueryBuilder<Customer>, auth?: AuthenticatedUser) {
+  let duplicateVisibility = '';
+  const duplicateParams: Record<string, unknown> = {};
+  if (isPankaj(auth)) {
+    duplicateVisibility = `AND (duplicateCustomer.created_by_user_id = :duplicatePankajId OR duplicateCustomer.assigned_rm_id = :duplicatePankajId OR EXISTS (SELECT 1 FROM users duplicateOwner WHERE duplicateOwner.deleted_at IS NULL AND LOWER(duplicateOwner.email) IN (:...duplicateVisibleOwners) AND duplicateOwner.id IN (duplicateCustomer.created_by_user_id, duplicateCustomer.assigned_rm_id))) AND NOT EXISTS (SELECT 1 FROM users duplicateExcluded WHERE LOWER(duplicateExcluded.email) IN (:...duplicateExcludedOwners) AND duplicateExcluded.id IN (duplicateCustomer.created_by_user_id, duplicateCustomer.assigned_rm_id))`;
+    Object.assign(duplicateParams, { duplicatePankajId: auth!.id, duplicateVisibleOwners: PANKAJ_VISIBLE_EMPLOYEE_EMAILS, duplicateExcludedOwners: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
+  } else if (auth && !auth.permissions.includes('customers.view_all') && !auth.roles.some(role => ['super_admin', 'master_admin'].includes(role))) {
+    duplicateVisibility = `AND (duplicateCustomer.created_by_user_id = :duplicateViewerId OR duplicateCustomer.assigned_rm_id = :duplicateViewerId OR EXISTS (SELECT 1 FROM users duplicateTeamMember INNER JOIN teams duplicateTeam ON duplicateTeam.id = duplicateTeamMember.team_id AND duplicateTeam.deleted_at IS NULL WHERE duplicateTeam.manager_user_id = :duplicateViewerId AND (duplicateTeamMember.id = duplicateCustomer.created_by_user_id OR duplicateTeamMember.id = duplicateCustomer.assigned_rm_id)))`;
+    duplicateParams.duplicateViewerId = auth.id;
+  }
+  return query.andWhere(`NOT EXISTS (SELECT 1 FROM customers duplicateCustomer WHERE duplicateCustomer.deleted_at IS NULL AND duplicateCustomer.id <> customer.id AND (REGEXP_REPLACE(duplicateCustomer.mobile, '[^0-9]', '') = REGEXP_REPLACE(customer.mobile, '[^0-9]', '') OR (NULLIF(TRIM(duplicateCustomer.email), '') IS NOT NULL AND LOWER(TRIM(duplicateCustomer.email)) = LOWER(TRIM(customer.email)))) AND (duplicateCustomer.created_at > customer.created_at OR (duplicateCustomer.created_at = customer.created_at AND duplicateCustomer.id > customer.id)) ${duplicateVisibility})`, duplicateParams);
+}
+async function hasDuplicateEnquiry(manager: import('typeorm').EntityManager, mobile: string, productKey: string, customerId?: string, productId?: string) {
+  const normalizedMobile = normalizeMobile(mobile);
+  const keyExists = await manager.getRepository(CustomerEnquiryKey).existsBy({ normalizedMobile, productKey });
+  if (keyExists) return true;
+  if (!customerId) return false;
+  const leadQuery = manager.getRepository(Lead).createQueryBuilder('lead').where('lead.customer_id = :customerId', { customerId });
+  if (productId) leadQuery.andWhere('lead.product_id = :productId', { productId });
+  else leadQuery.andWhere("JSON_UNQUOTE(JSON_EXTRACT(lead.snapshot, '$.enquiry.productKey')) = :productKey", { productKey });
+  return leadQuery.getExists();
 }
 export const checkDuplicateEnquiry: RequestHandler = async (req, res, next) => {
   try {
-    const { mobile, productKey } = z.object({ mobile: z.string().regex(/^\d{10}$/), productKey: z.enum(CUSTOMER_LOAN_TYPES) }).parse(req.query);
-    res.json({ success: true, data: { duplicate: await hasDuplicateEnquiry(mobile, productKey) } });
+    const { mobile, email, productKey } = z.object({ mobile: z.string().regex(/^\d{10}$/), email: z.string().email().optional(), productKey: z.enum(CUSTOMER_LOAN_TYPES) }).parse(req.query);
+    const product = await AppDataSource.getRepository(LoanProduct).findOneBy({ name: productKey, status: RecordStatus.ACTIVE });
+    const customer = await findCustomerByIdentity(AppDataSource.manager, mobile, email);
+    res.json({ success: true, data: { duplicate: await hasDuplicateEnquiry(AppDataSource.manager, mobile, productKey, customer?.id, product?.id), customerId: customer?.id ?? null } });
   } catch (error) { next(error); }
 };
 async function validateIntakeReferences(data: { preferredProductId?: string | null; preferredLoanType?: typeof CUSTOMER_LOAN_TYPES[number]; sourceId?: string; campaignId?: string; loanPurpose?: string }, userId?: string) {
@@ -95,7 +151,14 @@ export const customerOwnership: RequestHandler = async (req, res, next) => {
 export const customerAuditHistory: RequestHandler = async (req, res, next) => {
   try {
     const customerId = String(req.params.id);
-    const records = await AppDataSource.getRepository(AuditLog).find({ where: { module: 'customers', entityType: 'Customer', entityId: customerId }, order: { createdAt: 'DESC' } });
+    const customer = await AppDataSource.getRepository(Customer).findOneBy({ id: customerId });
+    if (!customer) throw new AppError(404, 'Customer not found');
+    const relatedIds = await findRelatedCustomerIds(AppDataSource.manager, customer);
+    const relatedCustomersQuery = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.id', 'id').where('customer.id IN (:...relatedIds)', { relatedIds });
+    scopeCustomers(relatedCustomersQuery, req.auth);
+    const relatedCustomerIds = (await relatedCustomersQuery.getRawMany<{ id: string }>()).map(row => row.id);
+    if (!relatedCustomerIds.includes(customerId)) relatedCustomerIds.push(customerId);
+    const records = await AppDataSource.getRepository(AuditLog).find({ where: { module: 'customers', entityType: 'Customer', entityId: In(relatedCustomerIds) }, order: { createdAt: 'DESC' } });
     const people = await ownershipPeople(records.map(record => record.userId));
     res.json({ success: true, data: records.map(record => ({ id: record.id, action: record.action, createdAt: record.createdAt, performedBy: record.userId ? people.get(record.userId) ?? null : null, oldValue: record.oldValue, newValue: record.newValue })) });
   } catch (error) { next(error); }
@@ -118,6 +181,7 @@ export const listCustomers: RequestHandler = async (req, res, next) => {
       .leftJoinAndSelect('customer.createdBy', 'createdBy').leftJoinAndSelect('customer.assignedRm', 'assignedRm')
       .leftJoinAndSelect('customer.branch', 'branch').leftJoinAndSelect('customer.source', 'source');
     scopeCustomers(qb, req.auth);
+    groupCustomerIdentities(qb, req.auth);
     if (query.search) qb.andWhere('(customer.full_name LIKE :search OR customer.business_id LIKE :search OR customer.mobile LIKE :search OR customer.email LIKE :search)', { search: `%${query.search}%` });
     const statusFilter = resolveCustomerStatusFilter(query.lifecycleStatus ?? query.status, query.currentStatus);
     if (statusFilter) qb.andWhere(`${statusFilter.field} = :statusValue`, { statusValue: statusFilter.value });
@@ -126,19 +190,48 @@ export const listCustomers: RequestHandler = async (req, res, next) => {
     if (query.createdByUserId) qb.andWhere('customer.created_by_user_id = :createdByUserId', { createdByUserId: query.createdByUserId });
     if (query.employeeUserId) qb.andWhere('(customer.created_by_user_id = :employeeUserId OR customer.assigned_rm_id = :employeeUserId)', { employeeUserId: query.employeeUserId });
     if (query.sourceId) qb.andWhere('customer.source_id = :sourceId', { sourceId: query.sourceId });
-    if (query.loanTypeId) qb.andWhere('customer.preferred_product_id = :loanTypeId', { loanTypeId: query.loanTypeId });
+    if (query.loanTypeId) qb.andWhere(req.auth?.permissions.includes('leads.view')
+      ? `(customer.preferred_product_id = :loanTypeId OR EXISTS (SELECT 1 FROM leads productLead WHERE productLead.customer_id IN (SELECT productCustomer.id FROM customers productCustomer WHERE productCustomer.deleted_at IS NULL AND (REGEXP_REPLACE(productCustomer.mobile, '[^0-9]', '') = REGEXP_REPLACE(customer.mobile, '[^0-9]', '') OR (NULLIF(TRIM(productCustomer.email), '') IS NOT NULL AND LOWER(TRIM(productCustomer.email)) = LOWER(TRIM(customer.email))))) AND productLead.product_id = :loanTypeId AND productLead.deleted_at IS NULL))`
+      : 'customer.preferred_product_id = :loanTypeId', { loanTypeId: query.loanTypeId });
     if (query.createdByRole) qb.innerJoin('user_roles', 'creatorMembership', 'creatorMembership.user_id = customer.created_by_user_id').innerJoin('roles', 'creatorRole', 'creatorRole.id = creatorMembership.role_id AND creatorRole.name = :createdByRole', { createdByRole: query.createdByRole });
     if (query.assignedToRole) qb.innerJoin('user_roles', 'assigneeMembership', 'assigneeMembership.user_id = customer.assigned_rm_id').innerJoin('roles', 'assigneeRole', 'assigneeRole.id = assigneeMembership.role_id AND assigneeRole.name = :assignedToRole', { assignedToRole: query.assignedToRole });
     if (query.createdFrom) qb.andWhere('customer.created_at >= :createdFrom', { createdFrom: query.createdFrom });
     if (query.createdTo) qb.andWhere('customer.created_at < DATE_ADD(:createdTo, INTERVAL 1 DAY)', { createdTo: query.createdTo });
     if (query.minAmount !== undefined) qb.andWhere('customer.requested_loan_amount >= :minAmount', { minAmount: query.minAmount });
     if (query.maxAmount !== undefined) qb.andWhere('customer.requested_loan_amount <= :maxAmount', { maxAmount: query.maxAmount });
-    const [data, total] = await qb.distinct(true).orderBy('customer.createdAt', 'DESC').skip((query.page - 1) * query.limit).take(query.limit).getManyAndCount();
+    if (req.auth?.permissions.includes('leads.view')) qb.addSelect(subQuery => subQuery.select('MAX(recentLead.created_at)').from(Lead, 'recentLead').where('recentLead.customer_id = customer.id').andWhere('recentLead.deleted_at IS NULL'), 'latestEnquiryAt');
+    else qb.addSelect('customer.created_at', 'latestEnquiryAt');
+    const [data, total] = await qb.distinct(true).orderBy('latestEnquiryAt', 'DESC').addOrderBy('customer.createdAt', 'DESC').skip((query.page - 1) * query.limit).take(query.limit).getManyAndCount();
     const people = await ownershipPeople(data.flatMap(customer => [customer.createdByUserId, customer.assignedRmId]));
-    res.json({ success: true, data: data.map(customer => ({ ...safeCustomer(customer), ownership: { createdBy: customer.createdByUserId ? people.get(customer.createdByUserId) ?? null : null, assignedTo: customer.assignedRmId ? people.get(customer.assignedRmId) ?? null : null } })), pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } });
+    const relatedGroups = req.auth?.permissions.includes('leads.view') ? await Promise.all(data.map(customer => findRelatedCustomerIds(AppDataSource.manager, customer))) : data.map(customer => [customer.id]);
+    const customerIds = [...new Set(relatedGroups.flat())];
+    const canonicalCustomerById = new Map<string, string>();
+    data.forEach((customer, index) => relatedGroups[index].forEach(relatedId => canonicalCustomerById.set(relatedId, customer.id)));
+    const latestLeadQuery = AppDataSource.getRepository(Lead).createQueryBuilder('lead')
+      .leftJoinAndSelect('lead.product', 'product').leftJoinAndSelect('lead.assignedTo', 'assignedTo').leftJoinAndSelect('lead.createdBy', 'createdBy').leftJoin('lead.customer', 'customer');
+    if (customerIds.length) latestLeadQuery.where('lead.customer_id IN (:...customerIds)', { customerIds }).andWhere('lead.deleted_at IS NULL');
+    scopeLeads(latestLeadQuery, req.auth);
+    const latestLeads = customerIds.length ? await latestLeadQuery
+      .orderBy('lead.createdAt', 'DESC').addOrderBy('lead.id', 'DESC').getMany() : [];
+    const leadsByCustomer = new Map<string, Lead[]>();
+    for (const lead of latestLeads) {
+      const canonicalCustomerId = lead.customerId ? canonicalCustomerById.get(lead.customerId) : undefined;
+      if (!canonicalCustomerId) continue;
+      const customerLeads = leadsByCustomer.get(canonicalCustomerId) ?? [];
+      customerLeads.push(lead);
+      leadsByCustomer.set(canonicalCustomerId, customerLeads);
+    }
+    res.json({ success: true, data: data.map(customer => {
+      const canViewLeads = req.auth?.permissions.includes('leads.view');
+      const enquiries = canViewLeads ? (leadsByCustomer.get(customer.id) ?? []).map(lead => {
+        const enquiry = lead.snapshot?.enquiry as Record<string, unknown> | undefined;
+        return { id: lead.id, businessId: lead.businessId, productKey: enquiry?.productKey, product: lead.product ? { id: lead.product.id, name: lead.product.name } : null, status: lead.status, createdAt: lead.createdAt, currentStatus: enquiry?.currentStatus ?? null, createdBy: lead.createdBy ? { id: lead.createdBy.id, firstName: lead.createdBy.firstName, lastName: lead.createdBy.lastName } : null, assignedTo: lead.assignedTo ? { id: lead.assignedTo.id, firstName: lead.assignedTo.firstName, lastName: lead.assignedTo.lastName } : null };
+      }) : [];
+      return { ...safeCustomer(customer), enquiries, latestEnquiry: enquiries[0] ?? null, ownership: { createdBy: customer.createdByUserId ? people.get(customer.createdByUserId) ?? null : null, assignedTo: customer.assignedRmId ? people.get(customer.assignedRmId) ?? null : null } };
+    }), pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } });
   } catch (error) { next(error); }
 };
-export const customerStats: RequestHandler = async (req, res, next) => { try { const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.lifecycle_status', 'status').addSelect('COUNT(*)', 'count').groupBy('customer.lifecycle_status'); scopeCustomers(query, req.auth); const rows = await query.getRawMany<{ status: CustomerLifecycleStatus; count: string }>(); const count = (status: CustomerLifecycleStatus) => Number(rows.find(row => row.status === status)?.count ?? 0); res.json({ success: true, data: { total: rows.reduce((sum, row) => sum + Number(row.count), 0), active: count(CustomerLifecycleStatus.ACTIVE), new: count(CustomerLifecycleStatus.NEW), loanProcessing: count(CustomerLifecycleStatus.LOAN_PROCESSING), loanDisbursed: count(CustomerLifecycleStatus.LOAN_DISBURSED), loanCompleted: count(CustomerLifecycleStatus.LOAN_COMPLETED) } }); } catch (error) { next(error); } };
+export const customerStats: RequestHandler = async (req, res, next) => { try { const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.lifecycle_status', 'status').addSelect('COUNT(*)', 'count').groupBy('customer.lifecycle_status'); scopeCustomers(query, req.auth); groupCustomerIdentities(query, req.auth); const rows = await query.getRawMany<{ status: CustomerLifecycleStatus; count: string }>(); const count = (status: CustomerLifecycleStatus) => Number(rows.find(row => row.status === status)?.count ?? 0); res.json({ success: true, data: { total: rows.reduce((sum, row) => sum + Number(row.count), 0), active: count(CustomerLifecycleStatus.ACTIVE), new: count(CustomerLifecycleStatus.NEW), loanProcessing: count(CustomerLifecycleStatus.LOAN_PROCESSING), loanDisbursed: count(CustomerLifecycleStatus.LOAN_DISBURSED), loanCompleted: count(CustomerLifecycleStatus.LOAN_COMPLETED) } }); } catch (error) { next(error); } };
 export const createCustomer: RequestHandler = async (req, res, next) => {
   try {
     const data = customerCreateInput.parse(req.body);
@@ -147,44 +240,113 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
     await validateAssignment(data.branchId, data.assignedRmId);
     const matchingProduct = await AppDataSource.getRepository(LoanProduct).findOneBy({ name: data.preferredLoanType, status: RecordStatus.ACTIVE });
     const preferredProductId = data.preferredProductId ?? matchingProduct?.id;
-    if (await hasDuplicateEnquiry(data.mobile, data.preferredLoanType)) throw new AppError(409, DUPLICATE_ENQUIRY_MESSAGE);
     await validateIntakeReferences({ ...data, preferredProductId }, req.auth?.id);
     const { pan, lifecycleStatus, remark, intakeLeadId: _ignoredIntakeLead, ...fields } = data;
     const financial = normalizeFinancialProfile(data);
-    const { customer, lead } = await AppDataSource.transaction(async manager => {
-      const customer = await manager.getRepository(Customer).save(manager.getRepository(Customer).create({
-        ...fields, preferredProductId, ...financial, netReceipt: decimal(data.netReceipt), existingEmi: decimal(data.existingEmi), email: data.email?.toLowerCase(), panEncrypted: encryptField(pan) ?? undefined,
-        requestedLoanAmount: decimal(data.requestedLoanAmount),
-        lifecycleStatus: (lifecycleStatus as CustomerLifecycleStatus | undefined) ?? CustomerLifecycleStatus.ASSIGNED, createdByUserId: req.auth?.id,
-        businessId: await nextBusinessId(manager, 'customer'),
-      }));
-      await manager.getRepository(CustomerEnquiryKey).save(manager.getRepository(CustomerEnquiryKey).create({
-        customerId: customer.id,
-        normalizedMobile: normalizeMobile(customer.mobile),
+    const queryRunner = AppDataSource.createQueryRunner();
+    await queryRunner.connect();
+    let releaseLocks: (() => Promise<void>) | undefined;
+    let customer: Customer;
+    let lead: Lead;
+    let reusedCustomer = false;
+    try {
+      releaseLocks = await acquireIdentityLocks(queryRunner, data.mobile, data.email);
+      await queryRunner.startTransaction();
+      const manager = queryRunner.manager;
+      customer = (await findCustomerByIdentity(manager, data.mobile, data.email))!;
+      reusedCustomer = Boolean(customer);
+      if (await hasDuplicateEnquiry(manager, data.mobile, data.preferredLoanType, customer?.id, preferredProductId)) throw new AppError(409, DUPLICATE_ENQUIRY_MESSAGE);
+      if (!customer) {
+        customer = await manager.getRepository(Customer).save(manager.getRepository(Customer).create({
+          ...fields, preferredProductId, ...financial, netReceipt: decimal(data.netReceipt), existingEmi: decimal(data.existingEmi), email: data.email?.trim().toLowerCase(), panEncrypted: encryptField(pan) ?? undefined,
+          requestedLoanAmount: decimal(data.requestedLoanAmount),
+          lifecycleStatus: (lifecycleStatus as CustomerLifecycleStatus | undefined) ?? CustomerLifecycleStatus.ASSIGNED, createdByUserId: req.auth?.id,
+          businessId: await nextBusinessId(manager, 'customer'),
+        }));
+      }
+      const enquiryDetails = {
         productKey: data.preferredLoanType,
-      }));
-      const lead = await manager.getRepository(Lead).save(manager.getRepository(Lead).create({
-        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, productId: preferredProductId, createdByUserId: req.auth?.id, assignedToId: req.auth?.id,
+        preferredLoanType: data.preferredLoanType,
+        followUpType: data.followUpType,
+        currentStatus: data.currentStatus,
+        loanPurpose: data.loanPurpose,
+        employmentType: data.employmentType,
+        professionalType: data.professionalType,
+        registrationNumber: data.registrationNumber,
+        organizationName: data.organizationName,
+        designation: data.designation,
+        workLocation: data.workLocation,
+        businessAddress: data.businessAddress,
+        businessVintageMonths: data.businessVintageMonths,
+        netReceipt: decimal(data.netReceipt),
+        existingEmi: decimal(data.existingEmi),
+        monthlyIncome: decimal(data.monthlyIncome),
+        annualIncome: decimal(data.annualIncome),
+        existingLoans: decimal(data.existingLoans),
+        creditCardOutstanding: decimal(data.creditCardOutstanding),
+        gstDetails: data.gstDetails,
+        msmeDetails: data.msmeDetails,
+        bankingRelationship: data.bankingRelationship,
+        itrDetails: data.itrDetails,
+        requestedLoanAmount: decimal(data.requestedLoanAmount),
+        loanTenureMonths: data.loanTenureMonths,
+        leadSourceType: data.leadSourceType,
+        employeeName: data.employeeName,
+        channelName: data.channelName,
+        onlineSourceName: data.onlineSourceName,
+        sourceId: data.sourceId,
+        campaignId: data.campaignId,
+        remark: remark?.trim() || undefined,
+      };
+      lead = await manager.getRepository(Lead).save(manager.getRepository(Lead).create({
+        businessId: await nextBusinessId(manager, 'lead'), customerId: customer.id, sourceId: data.sourceId, campaignId: data.campaignId,
+        productId: preferredProductId, createdByUserId: req.auth?.id, assignedToId: data.assignedRmId ?? req.auth?.id,
         status: LeadStatus.ASSIGNED, requiredAmount: decimal(data.requestedLoanAmount),
-        snapshot: remark?.trim() ? { notes: remark.trim() } : undefined,
+        snapshot: { ...(remark?.trim() ? { notes: remark.trim() } : {}), enquiry: enquiryDetails },
       }));
-      customer.intakeLeadId = lead.id;
-      await manager.getRepository(Customer).save(customer);
-      await manager.getRepository(CustomerActivity).save([
-        { customerId: customer.id, type: 'CUSTOMER_CREATED', description: 'Customer profile created', createdById: req.auth?.id, isSystem: true },
-        { customerId: customer.id, type: 'INTAKE_LEAD_CREATED', description: 'Customer intake lead created', createdById: req.auth?.id, isSystem: true },
+      try {
+        await manager.getRepository(CustomerEnquiryKey).save(manager.getRepository(CustomerEnquiryKey).create({
+          customerId: customer.id, normalizedMobile: normalizeMobile(data.mobile), productKey: data.preferredLoanType,
+        }));
+      } catch (error) {
+        const keyError = error && typeof error === 'object' && 'driverError' in error && error.driverError && typeof error.driverError === 'object' ? error.driverError : error;
+        const isLegacyOneKeyPerCustomerConstraint = keyError && typeof keyError === 'object' && 'code' in keyError && keyError.code === 'ER_DUP_ENTRY' && 'message' in keyError && String(keyError.message).includes('UQ_customer_enquiry_key_customer');
+        if (!isLegacyOneKeyPerCustomerConstraint) throw error;
+        // Older databases still have a unique customer_id index. The Lead query
+        // plus the transaction-scoped identity lock remains the duplicate guard
+        // until the forward migration removes that obsolete one-key constraint.
+      }
+      if (!customer.intakeLeadId) {
+        customer.intakeLeadId = lead.id;
+        await manager.getRepository(Customer).save(customer);
+      }
+      if (reusedCustomer) {
+        await manager.getRepository(CustomerActivity).save({ customerId: customer.id, type: 'PRODUCT_ENQUIRY_CREATED', description: `${data.preferredLoanType} enquiry created`, createdById: req.auth?.id, isSystem: true });
+      } else {
+        await manager.getRepository(CustomerActivity).save([
+          { customerId: customer.id, type: 'CUSTOMER_CREATED', description: 'Customer profile created', createdById: req.auth?.id, isSystem: true },
+          { customerId: customer.id, type: 'INTAKE_LEAD_CREATED', description: 'Customer intake lead created', createdById: req.auth?.id, isSystem: true },
+        ]);
+      }
+      const audits = await manager.getRepository(AuditLog).save([
+        ...(!reusedCustomer ? [{ userId: req.auth?.id, action: AuditAction.CREATE, module: 'customers', entityType: 'Customer', entityId: customer.id, newValue: { lifecycleStatus: customer.lifecycleStatus, createdByUserId: req.auth?.id, intakeLeadId: lead.id } }] : []),
+        { userId: req.auth?.id, action: AuditAction.CREATE, module: 'leads', entityType: 'Lead', entityId: lead.id, newValue: { customerId: customer.id, sourceId: lead.sourceId, campaignId: lead.campaignId, productId: lead.productId, status: lead.status, reusedCustomer } },
       ]);
-      const [customerAudit] = await manager.getRepository(AuditLog).save([
-        { userId: req.auth?.id, action: AuditAction.CREATE, module: 'customers', entityType: 'Customer', entityId: customer.id, newValue: { lifecycleStatus: customer.lifecycleStatus, createdByUserId: req.auth?.id, intakeLeadId: lead.id } },
-        { userId: req.auth?.id, action: AuditAction.CREATE, module: 'leads', entityType: 'Lead', entityId: lead.id, newValue: { customerId: customer.id, sourceId: lead.sourceId, campaignId: lead.campaignId, productId: lead.productId, status: lead.status } },
-      ]);
-      await queueWhatsAppEvent(manager, { module: 'Customer', entityId: customer.id, action: 'Created', performedById: req.auth!.id, customerName: customer.fullName, audit: customerAudit, details: { Status: customer.lifecycleStatus } });
-      return { customer, lead };
-    });
-    await notifyAuditViewersSafely('Customer created', `${customer.fullName} was created.`);
-    res.status(201).json({ success: true, message: 'Customer created successfully', data: safeCustomer(customer) });
+      const leadAudit = audits[audits.length - 1];
+      await queueWhatsAppEvent(manager, { module: 'Lead', entityId: lead.id, action: 'Created', performedById: req.auth!.id, customerName: customer.fullName, audit: leadAudit, details: { Product: data.preferredLoanType, 'Customer ID': customer.businessId } });
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      if (queryRunner.isTransactionActive) await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      if (releaseLocks) await releaseLocks();
+      await queryRunner.release();
+    }
+    if (!reusedCustomer) await notifyAuditViewersSafely('Customer created', `${customer!.fullName} was created.`);
+    res.status(201).json({ success: true, message: reusedCustomer ? 'Product enquiry created for existing customer' : 'Customer and product enquiry created successfully', data: { ...safeCustomer(customer!), leadId: lead!.id, leadBusinessId: lead!.businessId, reusedCustomer } });
   } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ER_DUP_ENTRY' && 'message' in error && String(error.message).includes('UQ_customers_enquiry_mobile_product')) return next(new AppError(409, DUPLICATE_ENQUIRY_MESSAGE));
+    const dbError = error && typeof error === 'object' && 'driverError' in error && error.driverError && typeof error.driverError === 'object' ? error.driverError : error;
+    if (dbError && typeof dbError === 'object' && 'code' in dbError && dbError.code === 'ER_DUP_ENTRY' && 'message' in dbError && String(dbError.message).includes('UQ_customer_enquiry_mobile_product')) return next(new AppError(409, DUPLICATE_ENQUIRY_MESSAGE));
     next(error);
   }
 };
@@ -244,7 +406,41 @@ export const updateCustomer: RequestHandler = async (req, res, next) => {
 export const deactivateCustomer: RequestHandler = async (req, res, next) => { try { const customer = await requireAccessibleCustomer(String(req.params.id), req.auth); if (!customer) throw new AppError(404, 'Customer not found'); const previousStatus = customer.lifecycleStatus; customer.lifecycleStatus = CustomerLifecycleStatus.INACTIVE; await AppDataSource.getRepository(Customer).save(customer); await activity(customer.id, 'CUSTOMER_DEACTIVATED', 'Customer deactivated', req.auth?.id); await audit(req.auth?.id, AuditAction.DELETE, customer.id, { lifecycleStatus: CustomerLifecycleStatus.INACTIVE }, { lifecycleStatus: previousStatus }); await notifyAuditViewersSafely('Customer deactivated', `${customer.fullName} was deactivated.`); res.json({ success: true, message: 'Customer deactivated successfully' }); } catch (error) { next(error); } };
 
 const safeDocument = (association: CustomerDocument) => ({ id: association.id, documentType: association.documentType, verificationStatus: association.verificationStatus, rejectionReason: association.rejectionReason, createdAt: association.createdAt, document: association.document ? { id: association.document.id, businessId: association.document.businessId, originalFileName: association.document.originalFileName, mimeType: association.document.mimeType, sizeBytes: association.document.sizeBytes, status: association.document.status, versionNumber: association.document.versionNumber, createdAt: association.document.createdAt } : undefined });
-export const getCustomer: RequestHandler = async (req, res, next) => { try { const id = String(req.params.id); const customer = await AppDataSource.getRepository(Customer).findOne({ where: { id }, relations: ['assignedRm', 'branch', 'source', 'campaign', 'preferredProduct', ...(isPankaj(req.auth) ? [] : ['intakeLead'])] }); if (!customer) throw new AppError(404, 'Customer not found'); if (req.auth?.id) await AppDataSource.getRepository(AuditLog).save({ userId: req.auth.id, action: AuditAction.VIEW, module: 'customers', entityType: 'Customer', entityId: id }); const loans = isPankaj(req.auth) ? [] : await AppDataSource.getRepository(LoanApplication).find({ where: { customerId: id }, relations: ['product', 'lender'], order: { createdAt: 'DESC' } }); const leadsQuery = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoinAndSelect('lead.source', 'source').leftJoinAndSelect('lead.campaign', 'campaign').leftJoinAndSelect('lead.product', 'product').leftJoinAndSelect('lead.assignedTo', 'assignedTo').leftJoin('lead.customer', 'customer').where('lead.customer_id = :id', { id }); scopeLeads(leadsQuery, req.auth); const leadsPromise = leadsQuery.orderBy('lead.createdAt', 'DESC').getMany(); const [leads, documents, tasks, followUps, activities, notes] = await Promise.all([leadsPromise, AppDataSource.getRepository(CustomerDocument).find({ where: { customerId: id }, relations: ['document'], order: { createdAt: 'DESC' } }), AppDataSource.getRepository(Task).find({ where: { customerId: id }, relations: ['assignedTo'], order: { createdAt: 'DESC' } }), AppDataSource.getRepository(FollowUp).find({ where: { customerId: id }, order: { scheduledAt: 'DESC' } }), AppDataSource.getRepository(CustomerActivity).find({ where: { customerId: id }, relations: ['createdBy'], order: { createdAt: 'DESC' } }), AppDataSource.getRepository(CustomerNote).find({ where: { customerId: id }, relations: ['createdBy'], order: { createdAt: 'DESC' } })]); const disbursements = loans.length ? await AppDataSource.getRepository(Disbursement).createQueryBuilder('disbursement').where('disbursement.application_id IN (:...ids)', { ids: loans.map(loan => loan.id) }).andWhere('disbursement.status IN (:...statuses)', { statuses: [DisbursementStatus.PART_DISBURSED, DisbursementStatus.FULLY_DISBURSED] }).getMany() : []; const active = loans.filter(loan => ![ApplicationStatus.DRAFT, ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN, ApplicationStatus.CLOSED].includes(loan.status)); const approvedStatuses = [ApplicationStatus.SANCTIONED, ApplicationStatus.DOCUMENTATION, ApplicationStatus.DISBURSEMENT_PENDING, ApplicationStatus.PART_DISBURSED, ApplicationStatus.FULLY_DISBURSED, ApplicationStatus.CLOSED]; const loanSummary = { totalLoans: loans.length, activeLoans: active.length, completedLoans: loans.filter(loan => loan.status === ApplicationStatus.CLOSED).length, requestedAmount: loans.filter(loan => loan.status !== ApplicationStatus.WITHDRAWN).reduce((sum, loan) => sum + Number(loan.requestedAmount), 0), approvedAmount: loans.filter(loan => approvedStatuses.includes(loan.status)).reduce((sum, loan) => sum + Number(loan.approvedAmount ?? 0), 0), rejectedAmount: loans.filter(loan => loan.status === ApplicationStatus.REJECTED).reduce((sum, loan) => sum + Number(loan.requestedAmount), 0), rejectedLoans: loans.filter(loan => loan.status === ApplicationStatus.REJECTED).length, disbursedAmount: disbursements.reduce((sum, item) => sum + Number(item.amount), 0) }; res.json({ success: true, data: { customer: safeCustomer(customer), loanSummary, loans, leads, documents: documents.map(safeDocument), tasks, followUps, activities, notes } }); } catch (error) { next(error); } };
+export const getCustomer: RequestHandler = async (req, res, next) => {
+  try {
+    const id = String(req.params.id);
+    const customer = await AppDataSource.getRepository(Customer).findOne({ where: { id }, relations: ['assignedRm', 'branch', 'source', 'campaign', 'preferredProduct', ...(isPankaj(req.auth) ? [] : ['intakeLead'])] });
+    if (!customer) throw new AppError(404, 'Customer not found');
+    const relatedCustomerIds = await findRelatedCustomerIds(AppDataSource.manager, customer);
+    const accessibleCustomersQuery = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.id', 'id').where('customer.id IN (:...relatedCustomerIds)', { relatedCustomerIds });
+    scopeCustomers(accessibleCustomersQuery, req.auth);
+    const accessibleCustomerIds = (await accessibleCustomersQuery.getRawMany<{ id: string }>()).map(row => row.id);
+    if (!accessibleCustomerIds.includes(id)) accessibleCustomerIds.push(id);
+    if (req.auth?.id) await AppDataSource.getRepository(AuditLog).save({ userId: req.auth.id, action: AuditAction.VIEW, module: 'customers', entityType: 'Customer', entityId: id });
+    const loansPromise = isPankaj(req.auth) ? Promise.resolve([]) : AppDataSource.getRepository(LoanApplication).find({ where: { customerId: In(accessibleCustomerIds) }, relations: ['product', 'lender'], order: { createdAt: 'DESC' } });
+    const leadsQuery = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoinAndSelect('lead.source', 'source').leftJoinAndSelect('lead.campaign', 'campaign').leftJoinAndSelect('lead.product', 'product').leftJoinAndSelect('lead.assignedTo', 'assignedTo').leftJoinAndSelect('lead.createdBy', 'createdBy').leftJoin('lead.customer', 'customer').where('lead.customer_id IN (:...relatedCustomerIds)', { relatedCustomerIds });
+    scopeLeads(leadsQuery, req.auth);
+    const leadsPromise = leadsQuery.orderBy('lead.createdAt', 'DESC').addOrderBy('lead.id', 'DESC').getMany().then(leads => leads.map(lead => ({ ...lead, currentStatus: (lead.snapshot?.enquiry as Record<string, unknown> | undefined)?.currentStatus ?? null })));
+    const [leads, loans, documents, tasks, followUps, activities, notes] = await Promise.all([
+      leadsPromise,
+      loansPromise,
+      AppDataSource.getRepository(CustomerDocument).find({ where: { customerId: In(accessibleCustomerIds) }, relations: ['document'], order: { createdAt: 'DESC' } }),
+      AppDataSource.getRepository(Task).find({ where: { customerId: In(accessibleCustomerIds) }, relations: ['assignedTo'], order: { createdAt: 'DESC' } }),
+      AppDataSource.getRepository(FollowUp).find({ where: { customerId: In(accessibleCustomerIds) }, order: { scheduledAt: 'DESC' } }),
+      AppDataSource.getRepository(CustomerActivity).find({ where: { customerId: In(accessibleCustomerIds) }, relations: ['createdBy'], order: { createdAt: 'DESC' } }),
+      AppDataSource.getRepository(CustomerNote).find({ where: { customerId: In(accessibleCustomerIds) }, relations: ['createdBy'], order: { createdAt: 'DESC' } }),
+    ]);
+    const leadAuditLogs = req.auth?.permissions.includes('audit.view') && leads.length
+      ? await AppDataSource.getRepository(AuditLog).find({ where: { module: 'leads', entityType: 'Lead', entityId: In(leads.map(lead => lead.id)) }, order: { createdAt: 'DESC' } })
+      : [];
+    const leadsWithHistory = leads.map(lead => ({ ...lead, auditHistory: leadAuditLogs.filter(item => item.entityId === lead.id).map(item => ({ id: item.id, action: item.action, createdAt: item.createdAt, newValue: item.newValue })) }));
+    const disbursements = loans.length ? await AppDataSource.getRepository(Disbursement).createQueryBuilder('disbursement').where('disbursement.application_id IN (:...ids)', { ids: loans.map(loan => loan.id) }).andWhere('disbursement.status IN (:...statuses)', { statuses: [DisbursementStatus.PART_DISBURSED, DisbursementStatus.FULLY_DISBURSED] }).getMany() : [];
+    const active = loans.filter(loan => ![ApplicationStatus.DRAFT, ApplicationStatus.REJECTED, ApplicationStatus.WITHDRAWN, ApplicationStatus.CLOSED].includes(loan.status));
+    const approvedStatuses = [ApplicationStatus.SANCTIONED, ApplicationStatus.DOCUMENTATION, ApplicationStatus.DISBURSEMENT_PENDING, ApplicationStatus.PART_DISBURSED, ApplicationStatus.FULLY_DISBURSED, ApplicationStatus.CLOSED];
+    const loanSummary = { totalLoans: loans.length, activeLoans: active.length, completedLoans: loans.filter(loan => loan.status === ApplicationStatus.CLOSED).length, requestedAmount: loans.filter(loan => loan.status !== ApplicationStatus.WITHDRAWN).reduce((sum, loan) => sum + Number(loan.requestedAmount), 0), approvedAmount: loans.filter(loan => approvedStatuses.includes(loan.status)).reduce((sum, loan) => sum + Number(loan.approvedAmount ?? 0), 0), rejectedAmount: loans.filter(loan => loan.status === ApplicationStatus.REJECTED).reduce((sum, loan) => sum + Number(loan.requestedAmount), 0), rejectedLoans: loans.filter(loan => loan.status === ApplicationStatus.REJECTED).length, disbursedAmount: disbursements.reduce((sum, item) => sum + Number(item.amount), 0) };
+    res.json({ success: true, data: { customer: safeCustomer(customer), loanSummary, loans, leads: leadsWithHistory, documents: documents.map(safeDocument), tasks, followUps, activities, notes } });
+  } catch (error) { next(error); }
+};
 export const listCustomerLoans: RequestHandler = async (req, res, next) => { try { const customerId = String(req.params.id); if (!await AppDataSource.getRepository(Customer).existsBy({ id: customerId })) throw new AppError(404, 'Customer not found'); const loans = await AppDataSource.getRepository(LoanApplication).find({ where: { customerId }, relations: ['product', 'lender'], order: { createdAt: 'DESC' } }); res.json({ success: true, data: loans }); } catch (error) { next(error); } };
 export const listActivities: RequestHandler = async (req, res, next) => { try { const data = await AppDataSource.getRepository(CustomerActivity).find({ where: { customerId: String(req.params.id) }, relations: ['createdBy'], order: { createdAt: 'DESC' } }); res.json({ success: true, data }); } catch (error) { next(error); } };
 export const addActivity: RequestHandler = async (req, res, next) => { try { const data = z.object({ type: z.enum(['CALL', 'WHATSAPP', 'EMAIL', 'MEETING', 'NOTE']), description: z.string().min(2).max(2000) }).parse(req.body); const customerId = String(req.params.id); if (!await AppDataSource.getRepository(Customer).existsBy({ id: customerId })) throw new AppError(404, 'Customer not found'); const record = await AppDataSource.getRepository(CustomerActivity).save({ customerId, ...data, createdById: req.auth?.id, isSystem: false }); res.status(201).json({ success: true, data: record }); } catch (error) { next(error); } };

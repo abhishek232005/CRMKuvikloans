@@ -40,6 +40,8 @@ import {
   NewApplicationPage,
 } from "./pages/ApplicationPages";
 
+
+
 function Protected() {
   const { user, loading } = useAuth();
   if (loading)
@@ -108,7 +110,7 @@ export default function App() {
             <Route path="/leads/new" element={<PermissionOnly permission="leads.create"><NewLeadPage /></PermissionOnly>} />
             <Route path="/leads/:id/edit" element={<PermissionOnly permission="leads.update"><EditLeadPage /></PermissionOnly>} />
             <Route path="/leads/:id" element={<PermissionOnly permission="leads.view"><LeadDetailPage /></PermissionOnly>} />
-            <Route path="/dashboard" element={<PermissionOnly permission="customers.view"><DashboardPage /></PermissionOnly>} />
+            <Route path="/dashboard" element={<DashboardPage />} />
             <Route element={<AdminModulesOnly />}>
             <Route path="/applications" element={<PermissionOnly permission="applications.view"><ApplicationsPage /></PermissionOnly>} />
             <Route path="/applications/new" element={<PermissionOnly permission="applications.create"><NewApplicationPage /></PermissionOnly>} />

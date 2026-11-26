@@ -20,6 +20,8 @@ const roleIds: string[] = [];
 const customerIds: string[] = [];
 const leadIds: string[] = [];
 const applicationIds: string[] = [];
+const enquiryCustomerIds: string[] = [];
+const enquiryLeadIds: string[] = [];
 
 async function run() {
   requireTestDatabaseName(process.env.DB_NAME ?? '');
@@ -28,7 +30,7 @@ async function run() {
   try {
     await new Promise<void>(resolve => server.once('listening', resolve));
     const role = await AppDataSource.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
-    const codes = ['customers.view', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view'];
+    const codes = ['customers.view', 'customers.create', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view'];
     const permissions = await AppDataSource.getRepository(Permission).findBy(codes.map(code => ({ code })));
     for (const permission of permissions) await AppDataSource.getRepository(RolePermission).insert({ roleId: role.id, permissionId: permission.id }).catch(() => undefined);
     const userRepo = AppDataSource.getRepository(User);
@@ -232,17 +234,110 @@ async function run() {
     const previouslyAdminChangedPasswordLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: newEmployeePassword }) }); assert.equal(previouslyAdminChangedPasswordLogin.status, 401);
     const oldEmployeePasswordLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: employees[0].email, password: 'Initial-Password-123' }) }); assert.equal(oldEmployeePasswordLogin.status, 401);
     const duplicate = await adminRequest('/users', 'POST', { email: employees[0].email, firstName: 'Duplicate', password: 'Duplicate-Password-123', roleIds: [role.id] }); assert.equal(duplicate.status, 409);
-    console.info('CRM ownership API integration checks passed.');
+    const enquiryMobile = `7${Date.now().toString().slice(-9)}`;
+    const personalLoan = await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Personal Loan', status: RecordStatus.ACTIVE });
+    const businessLoan = await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Business Loan', status: RecordStatus.ACTIVE });
+    const enquiry = (preferredLoanType: string) => ({
+      fullName: `${prefix} Multi Product`, mobile: enquiryMobile, email: `${prefix.toLowerCase()}-multi@test.local`,
+      employmentType: 'Salary', organizationName: 'QA Employer', monthlyIncome: 80000,
+      leadSourceType: 'Connected', channelName: 'QA referral', preferredLoanType,
+      requestedLoanAmount: 250000, followUpType: 'Documents', currentStatus: 'Documents Pending',
+    });
+    const forbiddenCreate = await employeeRequest(leadViewer, '/customers', 'POST', enquiry('Personal Loan'));
+    assert.equal(forbiddenCreate.status, 403, 'lead-only employee cannot create a customer enquiry');
+    assert.equal((await employeeRequest(leadViewer, `/customers/check-enquiry?mobile=${enquiryMobile}&productKey=Personal%20Loan`, 'GET')).status, 403, 'duplicate-check endpoint uses the customer create permission');
+    const firstEnquiryResponse = await employeeRequest(employees[0], '/customers', 'POST', enquiry('Personal Loan'));
+    assert.equal(firstEnquiryResponse.status, 201);
+    const firstEnquiry = (await firstEnquiryResponse.json() as { data: Customer & { leadId: string; reusedCustomer: boolean } }).data;
+    assert.equal(firstEnquiry.reusedCustomer, false);
+    enquiryCustomerIds.push(firstEnquiry.id);
+    enquiryLeadIds.push(firstEnquiry.leadId);
+    const secondEnquiryResponse = await employeeRequest(employees[0], '/customers', 'POST', enquiry('Business Loan'));
+    assert.equal(secondEnquiryResponse.status, 201);
+    const secondEnquiry = (await secondEnquiryResponse.json() as { data: Customer & { leadId: string; reusedCustomer: boolean } }).data;
+    assert.equal(secondEnquiry.id, firstEnquiry.id, 'different product reuses the existing customer ID');
+    assert.equal(secondEnquiry.reusedCustomer, true);
+    assert.notEqual(secondEnquiry.leadId, firstEnquiry.leadId);
+    enquiryLeadIds.push(secondEnquiry.leadId);
+    const concurrentSameProduct = await Promise.all([
+      employeeRequest(employees[0], '/customers', 'POST', enquiry('Home Loan')),
+      employeeRequest(employees[0], '/customers', 'POST', enquiry('Home Loan')),
+    ]);
+    assert.deepEqual(concurrentSameProduct.map(response => response.status).sort(), [201, 409]);
+    const concurrentCreated = concurrentSameProduct.find(response => response.status === 201)!;
+    const concurrentLead = (await concurrentCreated.json() as { data: Customer & { leadId: string } }).data;
+    assert.equal(concurrentLead.id, firstEnquiry.id, 'concurrent different-product request still reuses the customer');
+    enquiryLeadIds.push(concurrentLead.leadId);
+    const reusedCustomer = await AppDataSource.getRepository(Customer).findOneByOrFail({ id: firstEnquiry.id });
+    assert.equal(reusedCustomer.createdByUserId, employees[0].id, 'reuse must preserve original customer creator');
+    assert.equal(reusedCustomer.intakeLeadId, firstEnquiry.leadId, 'reuse must preserve original intake lead pointer');
+    const linkedLeads = await AppDataSource.getRepository(Lead).findBy({ customerId: firstEnquiry.id });
+    assert.equal(linkedLeads.length, 3);
+    assert.deepEqual(new Set(linkedLeads.map(lead => lead.productId)), new Set([personalLoan.id, businessLoan.id, (await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Home Loan', status: RecordStatus.ACTIVE })).id]));
+    const refreshedCustomersResponse = await employeeRequest(employees[0], '/customers?limit=100', 'GET');
+    assert.equal(refreshedCustomersResponse.status, 200);
+    const refreshedCustomers = (await refreshedCustomersResponse.json() as { data: Array<Customer & { latestEnquiry?: { id: string }; enquiries?: Array<{ id: string }> }> }).data;
+    assert.equal(refreshedCustomers[0].id, firstEnquiry.id, 'customer list sorts by the latest product enquiry');
+    assert.equal(refreshedCustomers[0].latestEnquiry?.id, concurrentLead.leadId, 'customer list exposes the newest product enquiry under the reused customer');
+    assert.equal(refreshedCustomers[0].enquiries?.length, 3, 'customer list exposes every permitted product enquiry, not only the newest one');
+    const followUpUpdate = await employeeRequest(employees[0], `/leads/${secondEnquiry.leadId}/follow-up`, 'PATCH', { followUpType: 'Login', currentStatus: 'Login Pending' });
+    assert.equal(followUpUpdate.status, 200, 'follow-up updates are stored on the selected lead');
+    assert.equal((await AppDataSource.getRepository(Customer).findOneByOrFail({ id: firstEnquiry.id })).currentStatus, 'Documents Pending', 'a lead follow-up must not overwrite customer or sibling enquiry status');
+    const refreshedSecondLead = await employeeRequest(employees[0], `/leads/${secondEnquiry.leadId}`, 'GET');
+    assert.equal((await refreshedSecondLead.json() as { data: Lead & { currentStatus: string } }).data.currentStatus, 'Login Pending');
+    const duplicateResponse = await employeeRequest(employees[0], '/customers', 'POST', enquiry('Personal Loan'));
+    assert.equal(duplicateResponse.status, 409);
+    assert.equal((await duplicateResponse.json() as { message: string }).message, 'This customer already has an enquiry for this product.');
+    const checkDifferentProduct = await employeeRequest(employees[0], `/customers/check-enquiry?mobile=${enquiryMobile}&email=${encodeURIComponent(`${prefix.toLowerCase()}-multi@test.local`)}&productKey=Home%20Loan`, 'GET');
+    assert.equal(checkDifferentProduct.status, 200);
+    assert.equal((await checkDifferentProduct.json() as { data: { duplicate: boolean; customerId: string } }).data.duplicate, false);
+    const checkDuplicateProduct = await employeeRequest(employees[0], `/customers/check-enquiry?mobile=${enquiryMobile}&email=${encodeURIComponent(`${prefix.toLowerCase()}-multi@test.local`)}&productKey=Personal%20Loan`, 'GET');
+    assert.equal(checkDuplicateProduct.status, 200);
+    const duplicateCheck = (await checkDuplicateProduct.json() as { data: { duplicate: boolean; customerId: string } }).data;
+    assert.equal(duplicateCheck.customerId, firstEnquiry.id);
+    assert.equal(duplicateCheck.duplicate, true);
+    const duplicateIdentityMobile = `6${Date.now().toString().slice(-9)}`;
+    const olderIdentityRecord = await AppDataSource.getRepository(Customer).save({ businessId: `${prefix}-DUP-OLD`, fullName: 'QA Existing Customer', mobile: duplicateIdentityMobile, email: `${prefix.toLowerCase()}-duplicate@test.local`, createdByUserId: employees[0].id });
+    customerIds.push(olderIdentityRecord.id);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const newestIdentityRecord = await AppDataSource.getRepository(Customer).save({ businessId: `${prefix}-DUP-NEW`, fullName: 'QA Existing Customer', mobile: duplicateIdentityMobile, email: `${prefix.toLowerCase()}-duplicate@test.local`, createdByUserId: employees[0].id });
+    customerIds.push(newestIdentityRecord.id);
+    const legacyDuplicateLead = await AppDataSource.getRepository(Lead).save({ businessId: `${prefix}-DUP-LEAD`, customerId: olderIdentityRecord.id, createdByUserId: employees[0].id, assignedToId: employees[1].id, productId: personalLoan.id, requiredAmount: '45000.00', status: LeadStatus.NEW, snapshot: { enquiry: { productKey: 'Personal Loan', currentStatus: 'Documents Pending' } } });
+    leadIds.push(legacyDuplicateLead.id);
+    const duplicateIdentityCreate = await employeeRequest(employees[0], '/customers', 'POST', { ...enquiry('Credit Card'), mobile: duplicateIdentityMobile, email: `${prefix.toLowerCase()}-duplicate@test.local` });
+    assert.equal(duplicateIdentityCreate.status, 201);
+    const duplicateIdentityResult = (await duplicateIdentityCreate.json() as { data: Customer & { reusedCustomer: boolean; leadId: string } }).data;
+    enquiryLeadIds.push(duplicateIdentityResult.leadId);
+    assert.equal(duplicateIdentityResult.id, newestIdentityRecord.id, 'when legacy duplicate customer rows already exist, reuse the newest matching profile');
+    assert.equal(duplicateIdentityResult.reusedCustomer, true);
+    assert.equal((await AppDataSource.getRepository(Customer).findBy({ mobile: duplicateIdentityMobile })).length, 2, 'matching must not create a third duplicate customer row');
+    const groupedCustomerResponse = await employeeRequest(employees[0], `/customers?search=${duplicateIdentityMobile}&limit=100`, 'GET');
+    assert.equal(groupedCustomerResponse.status, 200);
+    const groupedCustomers = (await groupedCustomerResponse.json() as { data: Array<Customer & { enquiries?: Array<{ id: string; createdBy?: { id: string } | null; assignedTo?: { id: string } | null }> }>; pagination: { total: number } });
+    assert.equal(groupedCustomers.pagination.total, 1, 'legacy duplicate profiles appear as one customer identity in the customer list');
+    assert.deepEqual(new Set(groupedCustomers.data[0].enquiries?.map(item => item.id)), new Set([legacyDuplicateLead.id, duplicateIdentityResult.leadId]), 'the grouped row retains leads linked to both historical customer IDs');
+    const legacyEnquiry = groupedCustomers.data[0].enquiries?.find(item => item.id === legacyDuplicateLead.id);
+    assert.equal(legacyEnquiry?.createdBy?.id, employees[0].id, 'grouping preserves the original lead creator');
+    assert.equal(legacyEnquiry?.assignedTo?.id, employees[1].id, 'grouping preserves the original lead assignment');
+    const groupedCustomerDetailResponse = await employeeRequest(employees[0], `/customers/${newestIdentityRecord.id}`, 'GET');
+    assert.equal(groupedCustomerDetailResponse.status, 200);
+    const groupedCustomerDetail = (await groupedCustomerDetailResponse.json() as { data: { leads: Array<{ id: string; currentStatus?: string | null; createdBy?: { id: string } | null; assignedTo?: { id: string } | null }> } }).data;
+    const legacyLeadDetail = groupedCustomerDetail.leads.find(item => item.id === legacyDuplicateLead.id);
+    assert.ok(legacyLeadDetail, 'customer view includes leads linked to a legacy duplicate customer profile');
+    assert.equal(legacyLeadDetail.currentStatus, 'Documents Pending');
+    assert.equal(legacyLeadDetail.createdBy?.id, employees[0].id);
+    assert.equal(legacyLeadDetail.assignedTo?.id, employees[1].id);
+    console.info('CRM ownership and multi-product enquiry API integration checks passed.');
   } finally {
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     if (applicationIds.length) await AppDataSource.getRepository(LoanApplication).delete(applicationIds);
     if (customerIds.length) await AppDataSource.getRepository(Customer).update(customerIds.map(id => ({ id })), { intakeLeadId: undefined });
     if (leadIds.length) await AppDataSource.getRepository(LeadShare).delete(leadIds.map(leadId => ({ leadId })));
-    if (leadIds.length) await AppDataSource.getRepository(Lead).delete(leadIds);
-    if (customerIds.length) await AppDataSource.getRepository(Customer).delete(customerIds);
+    if (leadIds.length || enquiryLeadIds.length) await AppDataSource.getRepository(Lead).delete([...leadIds, ...enquiryLeadIds]);
+    if (customerIds.length || enquiryCustomerIds.length) await AppDataSource.getRepository(Customer).delete([...customerIds, ...enquiryCustomerIds]);
     if (userIds.length) {
       await AppDataSource.getRepository(PasswordResetToken).delete(userIds.map(userId => ({ userId })));
-      await AppDataSource.getRepository(AuditLog).delete({ entityId: In([...customerIds, ...leadIds, ...applicationIds]) });
+      await AppDataSource.getRepository(AuditLog).delete({ entityId: In([...customerIds, ...leadIds, ...applicationIds, ...enquiryCustomerIds, ...enquiryLeadIds]) });
       await AppDataSource.getRepository(AuditLog).delete(userIds.map(entityId => ({ entityId })));
       await AppDataSource.getRepository(AuditLog).delete(userIds.map(userId => ({ userId })));
       await AppDataSource.getRepository(AuthSession).delete(userIds.map(userId => ({ userId })));

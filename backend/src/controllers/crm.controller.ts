@@ -243,7 +243,7 @@ export const listLeads: RequestHandler = async (req, res, next) => {
         { search: `%${q.search}%` },
       );
     if (q.currentStatus)
-      qb.andWhere("customer.current_status = :currentStatus", {
+      qb.andWhere("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(lead.snapshot, '$.enquiry.currentStatus')), customer.current_status) = :currentStatus", {
         currentStatus: q.currentStatus,
       });
     for (const [column, value] of Object.entries({
@@ -259,6 +259,7 @@ export const listLeads: RequestHandler = async (req, res, next) => {
         });
     const [data, total] = await qb
       .orderBy("lead.createdAt", "DESC")
+      .addOrderBy("lead.id", "DESC")
       .skip((q.page - 1) * q.limit)
       .take(q.limit)
       .getManyAndCount();
@@ -266,7 +267,7 @@ export const listLeads: RequestHandler = async (req, res, next) => {
       success: true,
       data: data.map((lead) => ({
         ...lead,
-        currentStatus: lead.customer?.currentStatus ?? null,
+        currentStatus: (lead.snapshot?.enquiry as Record<string, unknown> | undefined)?.currentStatus ?? lead.customer?.currentStatus ?? null,
       })),
       pagination: {
         page: q.page,
@@ -359,7 +360,7 @@ export const getLead: RequestHandler = async (req, res, next) => {
       success: true,
       data: {
         ...lead,
-        currentStatus: loaded.customer?.currentStatus ?? null,
+        currentStatus: (loaded.snapshot?.enquiry as Record<string, unknown> | undefined)?.currentStatus ?? loaded.customer?.currentStatus ?? null,
         shares: shares.map((share) => ({
           id: share.id,
           leadId: share.leadId,
@@ -671,13 +672,13 @@ export const updateLeadFollowUp: RequestHandler = async (req, res, next) => {
       id: lead.customerId,
     });
     if (!customer) throw new AppError(404, "Linked customer not found");
+    const enquiry = (lead.snapshot?.enquiry as Record<string, unknown> | undefined) ?? {};
     const previous = {
-      followUpType: customer.followUpType,
-      currentStatus: customer.currentStatus,
+      followUpType: enquiry.followUpType ?? customer.followUpType,
+      currentStatus: enquiry.currentStatus ?? customer.currentStatus,
     };
-    customer.followUpType = data.followUpType;
-    customer.currentStatus = data.currentStatus;
-    await AppDataSource.getRepository(Customer).save(customer);
+    lead.snapshot = { ...(lead.snapshot ?? {}), enquiry: { ...enquiry, followUpType: data.followUpType, currentStatus: data.currentStatus } };
+    await AppDataSource.getRepository(Lead).save(lead);
     await auditLead(req.auth?.id, AuditAction.STATUS_CHANGE, lead.id, {
       followUpType: {
         from: previous.followUpType ?? null,

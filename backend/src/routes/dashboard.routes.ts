@@ -1,6 +1,6 @@
 import { Router } from "express";
 import * as controller from "../controllers/dashboard.controller";
-import { authenticate, requireAnyPermission, requirePermission, requireSuperAdmin } from "../middleware/auth.middleware";
+import { authenticate, requirePermission, requireSuperAdmin } from "../middleware/auth.middleware";
 
 export const dashboardRouter = Router();
 dashboardRouter.use(authenticate);
@@ -14,8 +14,8 @@ dashboardRouter.get(
 // applies record ownership/team scopes and does not grant access to either API.
 dashboardRouter.get(
   "/dashboard/performance/me",
-  requireAnyPermission("customers.view", "leads.view"),
   controller.mine,
 );
 dashboardRouter.get("/dashboard/performance/admin", requireSuperAdmin, controller.adminPerformance);
 dashboardRouter.put("/dashboard/performance/targets/:userId", requireSuperAdmin, controller.updateTarget);
+dashboardRouter.put("/dashboard/performance/campaign", requireSuperAdmin, controller.updateCampaign);

@@ -16,7 +16,7 @@ export function DashboardPage() {
   const { user, can } = useAuth();
   const isAdmin = Boolean(user?.roles.some(role => ['super_admin', 'master_admin'].includes(role)));
   if (isAdmin && can('reports.view')) return <OperationalDashboard />;
-  if (can('customers.view') || can('leads.view')) return <MyPerformanceDashboard />;
+  if (user) return <MyPerformanceDashboard />;
   return <section className="rounded-xl border border-amber-200 bg-amber-50 p-6"><h1 className="text-xl font-bold">Dashboard access is unavailable</h1><p className="mt-2 text-sm text-slate-700">Your role does not include CRM reporting permissions.</p></section>;
 }
 

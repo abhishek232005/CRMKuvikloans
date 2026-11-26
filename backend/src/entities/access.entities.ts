@@ -169,6 +169,34 @@ export class EmployeeMonthlyTarget extends UuidEntity {
   @ManyToOne(() => User) @JoinColumn({ name: "user_id" }) user!: User;
 }
 
+/** Singleton-style configuration for the active lead-generation campaign. */
+@Entity('performance_campaign_settings')
+export class PerformanceCampaignSetting extends UuidEntity {
+  @Column({ name: 'starts_at', type: 'date' }) startsAt!: string;
+  @Column({ name: 'ends_at', type: 'date' }) endsAt!: string;
+  @Column({ name: 'lead_target', type: 'int', unsigned: true, default: 0 }) leadTarget!: number;
+}
+
+/** Idempotency ledger: one recognition notification per employee/week/type. */
+@Entity('performance_weekly_notifications')
+@Unique(['userId', 'weekStart', 'kind'])
+export class PerformanceWeeklyNotification extends UuidEntity {
+  @Index() @Column({ name: 'user_id', type: 'char', length: 36 }) userId!: string;
+  @Column({ name: 'week_start', type: 'date' }) weekStart!: string;
+  @Column({ type: 'varchar', length: 32 }) kind!: string;
+  @ManyToOne(() => User) @JoinColumn({ name: 'user_id' }) user!: User;
+}
+
+/** Exactly-once recognition ledger for configured individual target completion. */
+@Entity('performance_achievement_notifications')
+@Unique(['userId', 'periodKey', 'kind'])
+export class PerformanceAchievementNotification extends UuidEntity {
+  @Index() @Column({ name: 'user_id', type: 'char', length: 36 }) userId!: string;
+  @Column({ name: 'period_key', type: 'varchar', length: 32 }) periodKey!: string;
+  @Column({ type: 'varchar', length: 32 }) kind!: string;
+  @ManyToOne(() => User) @JoinColumn({ name: 'user_id' }) user!: User;
+}
+
 @Entity("user_roles")
 @Unique(["userId", "roleId"])
 export class UserRole extends UuidEntity {

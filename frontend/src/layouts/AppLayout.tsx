@@ -8,7 +8,7 @@ import type { ToastKind } from '../components/toast';
 export type NavigationItem = { to: string; label: string };
 export function getNavigation(can: (permission: string) => boolean, employee: boolean, isAdmin: boolean): NavigationItem[] {
   if (employee) return [
-    ...(can('customers.view') ? [{ to: '/dashboard', label: 'My Performance' }] : []),
+    { to: '/dashboard', label: 'My Performance' },
     ...(can('customers.view') ? [{ to: '/customers', label: 'Customers' }] : []),
     ...(can('leads.view') ? [{ to: '/leads', label: 'Leads' }] : []),
   ];
@@ -36,7 +36,7 @@ export function AppLayout() {
   }, []);
   const { user, logout, can } = useAuth();
   const pankajRestricted = user?.email.toLowerCase() === 'pankaj.kumawat@kuvikloans.com';
-  const employee = Boolean(pankajRestricted || (user?.roles.includes('sales_executive') && !user.roles.some(role => ['super_admin', 'master_admin'].includes(role))));
+  const employee = Boolean(user && !user.roles.some(role => ['super_admin', 'master_admin'].includes(role)));
   const isAdmin = Boolean(user?.roles.some(role => ['super_admin', 'master_admin'].includes(role)));
   const notifications = useQuery({ queryKey: ['my-notifications'], queryFn: async () => (await api.get('/notifications')).data.data as Array<{ id: string; title: string; body: string; isRead: boolean; createdAt: string }>, enabled: Boolean(user) && isAdmin });
   const unread = notifications.data?.filter(item => !item.isRead).length ?? 0;

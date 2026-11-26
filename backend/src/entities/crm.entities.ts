@@ -100,7 +100,7 @@ export class Customer extends SoftDeleteEntity {
 @Entity('customer_enquiry_keys')
 @Unique(['normalizedMobile', 'productKey'])
 export class CustomerEnquiryKey extends UuidEntity {
-  @Index({ unique: true }) @Column({ name: 'customer_id', type: 'char', length: 36 }) customerId!: string;
+  @Index() @Column({ name: 'customer_id', type: 'char', length: 36 }) customerId!: string;
   @Index() @Column({ name: 'normalized_mobile', length: 20 }) normalizedMobile!: string;
   @Index() @Column({ name: 'product_key', length: 80 }) productKey!: string;
   @ManyToOne(() => Customer) @JoinColumn({ name: 'customer_id' }) customer!: Customer;
