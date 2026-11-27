@@ -44,6 +44,7 @@ const leadInput = z.object({
   notes: z.string().max(3000).optional(),
   productData: z
     .record(
+      z.string(),
       z.union([
         z.string().max(1000),
         z.number(),

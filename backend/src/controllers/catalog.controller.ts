@@ -33,7 +33,7 @@ const productInput = z.object({
   name: z.string().min(3).optional(),
   category: z.nativeEnum(ProductCategory).optional(),
   status: z.nativeEnum(RecordStatus).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   description: z.string().max(5000).optional(),
   minLoanAmount: z.coerce.number().nonnegative().optional(),
   maxLoanAmount: z.coerce.number().nonnegative().optional(),
@@ -42,7 +42,7 @@ const productInput = z.object({
   minInterestRate: z.coerce.number().nonnegative().optional(),
   maxInterestRate: z.coerce.number().nonnegative().optional(),
   processingFee: z.coerce.number().nonnegative().optional(),
-  configuration: z.record(z.unknown()).optional(),
+  configuration: z.record(z.string(), z.unknown()).optional(),
 });
 const lenderInput = z.object({
   code: z
@@ -222,7 +222,7 @@ export const mapLenderProduct: RequestHandler = async (req, res, next) => {
     const { productId, rules } = z
       .object({
         productId: z.string().uuid(),
-        rules: z.record(z.unknown()).default({}),
+        rules: z.record(z.string(), z.unknown()).default({}),
       })
       .parse(req.body);
     const lender = await AppDataSource.getRepository(Lender).findOneBy({
@@ -265,7 +265,7 @@ const fieldsInput = z.array(
     section: z.string().optional(),
     isRequired: z.boolean().optional(),
     options: z.array(z.unknown()).optional(),
-    validation: z.record(z.unknown()).optional(),
+    validation: z.record(z.string(), z.unknown()).optional(),
     displayOrder: z.coerce.number().int().nonnegative(),
     status: z.nativeEnum(RecordStatus).optional(),
   }),
@@ -420,7 +420,7 @@ export const evaluate: RequestHandler = async (req, res, next) => {
         productId: z.string().uuid(),
         leadId: z.string().uuid().optional(),
         loanAmount: z.coerce.number().positive(),
-        values: z.record(z.unknown()).optional(),
+        values: z.record(z.string(), z.unknown()).optional(),
       })
       .parse(req.body);
     res.json({ success: true, data: await evaluateEligibility(input) });
@@ -435,7 +435,7 @@ export const eligibilityCheck: RequestHandler = async (req, res, next) => {
         customerId: z.string().uuid(),
         productId: z.string().uuid(),
         loanAmount: z.coerce.number().positive(),
-        values: z.record(z.unknown()).optional(),
+        values: z.record(z.string(), z.unknown()).optional(),
       })
       .parse(req.body);
     const result = await evaluateEligibility(input);
