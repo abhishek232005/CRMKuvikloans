@@ -8,5 +8,10 @@
     "build": "npm run build --workspaces",
     "test": "npm run test --workspaces"
   },
-  "devDependencies": { "concurrently": "^9.1.2" }
+  "devDependencies": { "concurrently": "^9.1.2" },
+  "overrides": {
+    "typeorm": {
+      "glob": "14.0.2"
+    }
+  }
 }
