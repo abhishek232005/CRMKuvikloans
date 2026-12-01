@@ -13,6 +13,8 @@ const schema = z.object({
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
   FIELD_ENCRYPTION_KEY: z.string().min(32),
+  FIELD_ENCRYPTION_KEY_VERSION: z.string().regex(/^[0-9a-f]{2}$/).default('01'),
+  FIELD_ENCRYPTION_KEYRING_JSON: z.string().optional(),
   SEED_ADMIN_EMAIL: z.string().email(),
   SEED_ADMIN_PASSWORD: z.string().min(12),
   SMTP_HOST: z.string().min(1).optional(),

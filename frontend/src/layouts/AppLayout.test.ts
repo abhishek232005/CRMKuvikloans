@@ -26,4 +26,22 @@ describe('role navigation', () => {
       { to: '/customers', label: 'Customers' },
     ]);
   });
+
+  it('places Calling between Customers and Leads for an authorized employee', () => {
+    const granted = new Set(['customers.view', 'calling.queue.view', 'leads.view']);
+    const items = getNavigation(permission => granted.has(permission), true, false);
+    expect(items.map(item => item.to)).toEqual(['/dashboard', '/customers', '/calling', '/leads']);
+  });
+
+  it('shows Calling to both full-access organization-admin roles with the same permission set', () => {
+    const callingPermissions = new Set(['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage']);
+    const can = (permission: string) => callingPermissions.has(permission);
+    const items = getNavigation(can, false, true);
+    expect(items.find(item => item.to === '/calling')).toEqual({ to: '/calling', label: 'Calling' });
+  });
+
+  it('does not expose Calling to a generic admin role without Calling permissions', () => {
+    const items = getNavigation(() => false, false, false);
+    expect(items.map(item => item.to)).not.toContain('/calling');
+  });
 });

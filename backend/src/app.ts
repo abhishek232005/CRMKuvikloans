@@ -16,6 +16,7 @@ import { catalogRouter } from './routes/catalog.routes';
 import { applicationRouter } from './routes/application.routes';
 import { dashboardRouter } from './routes/dashboard.routes';
 import { notificationRouter } from './routes/notification.routes';
+import { callingRouter } from './routes/calling.routes';
 export const app = express();
 app.set('trust proxy', 1);
 app.use(pinoHttp({ redact: ['req.headers.authorization', 'req.headers.cookie'] }));
@@ -32,9 +33,9 @@ app.use('/api/v1', crmRouter);
 app.use('/api/v1', catalogRouter);
 // Match this protected endpoint before applicationRouter's router-wide employee guard.
 app.use('/api/v1', notificationRouter);
+app.use('/api/v1', callingRouter);
 app.use('/api/v1', applicationRouter);
 app.use('/api/v1', dashboardRouter);
 app.use(notFound);
 app.use(errorHandler);
-
 

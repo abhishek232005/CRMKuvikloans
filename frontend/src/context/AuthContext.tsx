@@ -4,6 +4,7 @@ import type { CurrentUser } from '../types/auth';
 import { createSingleFlight } from './single-flight';
 import { installAuthRecovery } from './auth-recovery';
 import { getAuthRuntime } from './auth-runtime';
+import { canUserCall } from './calling-permissions';
 type AuthContextValue = { user: CurrentUser | null; loading: boolean; login: (email: string, password: string) => Promise<void>; logout: () => Promise<void>; can: (permission: string) => boolean };
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 const runtime = getAuthRuntime();
@@ -67,7 +68,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     try { await api.post('/auth/logout'); }
     finally { runtime.accessToken = null; setUser(null); }
   };
-  const value = useMemo(() => ({ user, loading, login, logout, can: (permission: string) => Boolean(user?.permissions.includes(permission)) }), [user, loading]);
+  const value = useMemo(() => ({ user, loading, login, logout, can: (permission: string) => {
+    return Boolean(user && canUserCall(user.roles, user.permissions, permission));
+  } }), [user, loading]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 export const useAuth = () => { const value = useContext(AuthContext); if (!value) throw new Error('useAuth must be used inside AuthProvider'); return value; };

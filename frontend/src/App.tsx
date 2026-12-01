@@ -39,6 +39,7 @@ import {
   EditApplicationPage,
   NewApplicationPage,
 } from "./pages/ApplicationPages";
+import { CallingPage } from "./pages/CallingPage";
 
 
 
@@ -77,6 +78,11 @@ function PermissionOnly({ permission, children }: { permission: string; children
     : '/login';
   return <Navigate to={destination} replace />;
 }
+function CallingAccessOnly() {
+  const { can } = useAuth();
+  const permitted = ['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage'].some(can);
+  return permitted ? <CallingPage /> : <Navigate to="/dashboard" replace />;
+}
 function DefaultRouteRedirect() {
   const { user } = useAuth();
   const { can } = useAuth();
@@ -111,6 +117,7 @@ export default function App() {
             <Route path="/leads/:id/edit" element={<PermissionOnly permission="leads.update"><EditLeadPage /></PermissionOnly>} />
             <Route path="/leads/:id" element={<PermissionOnly permission="leads.view"><LeadDetailPage /></PermissionOnly>} />
             <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/calling" element={<CallingAccessOnly />} />
             <Route element={<AdminModulesOnly />}>
             <Route path="/applications" element={<PermissionOnly permission="applications.view"><ApplicationsPage /></PermissionOnly>} />
             <Route path="/applications/new" element={<PermissionOnly permission="applications.create"><NewApplicationPage /></PermissionOnly>} />

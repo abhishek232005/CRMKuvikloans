@@ -18,6 +18,7 @@ import { AuthSession, PasswordResetToken } from "../entities/auth.entities";
 import { AuditLog } from "../entities/work-finance.entities";
 import { AppError } from "../middleware/error-handler";
 import { employeeLoginEmailCandidates } from "./employee-email";
+import { CALLING_ROLE_PERMISSIONS } from '../constants/calling-permissions';
 export type AuthenticatedUser = {
   id: string;
   email: string;
@@ -60,11 +61,16 @@ export async function getAuthUser(id: string): Promise<AuthenticatedUser> {
   const permissions = permissionIds.length
     ? await AppDataSource.getRepository(Permission).findByIds(permissionIds)
     : [];
+  const roleCodes = roles.map((role) => role.code);
+  const resolvedPermissions = permissions.map((permission) => permission.code);
+  if (roleCodes.some((role) => role.trim().toLowerCase() === 'super_admin')) {
+    resolvedPermissions.push(...CALLING_ROLE_PERMISSIONS.super_admin);
+  }
   return {
     id: user.id,
     email: user.email,
-    roles: roles.map((role) => role.code),
-    permissions: permissions.map((permission) => permission.code),
+    roles: roleCodes,
+    permissions: [...new Set(resolvedPermissions)],
   };
 }
 const accessToken = (user: AuthenticatedUser) =>

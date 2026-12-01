@@ -1,6 +1,5 @@
 import type { RequestHandler } from 'express';
 import { In, type SelectQueryBuilder } from 'typeorm';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { AppDataSource } from '../config/data-source';
 import { Branch, Role, User } from '../entities/access.entities';
@@ -19,6 +18,7 @@ import { isPankaj, PANKAJ_VISIBLE_EMPLOYEE_EMAILS, scopeLeads } from '../service
 import type { AuthenticatedUser } from '../services/auth.service';
 import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
 import { FULLY_DISBURSEMENT_FILTER, resolveCustomerStatusFilter } from '../utils/customer-status-filter';
+import { customerIdentityLockName } from '../utils/customer-identity-lock';
 
 const statuses = Object.values(CustomerLifecycleStatus);
 const customerListStatuses = [...statuses, FULLY_DISBURSEMENT_FILTER] as unknown as [string, ...string[]];
@@ -36,11 +36,8 @@ async function activity(customerId: string, type: string, description: string, c
 async function validateAssignment(branchId?: string, userId?: string) { if (!userId) return; if (!branchId) throw new AppError(400, 'A branch is required when assigning an employee'); const user = await AppDataSource.getRepository(User).findOneBy({ id: userId }); if (!user || user.status !== RecordStatus.ACTIVE || user.branchId !== branchId) throw new AppError(400, 'Assigned employee must be active and belong to the selected branch'); }
 async function duplicateCheck(mobile: string, email?: string, excludeId?: string) { const repo = AppDataSource.getRepository(Customer); const mobileQuery = repo.createQueryBuilder('customer').where("REPLACE(REPLACE(REPLACE(customer.mobile, '-', ''), ' ', ''), '+', '') = :mobile", { mobile: normalizeMobile(mobile) }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) mobileQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await mobileQuery.getOne()) throw new AppError(409, 'A customer with this mobile number already exists'); if (email) { const emailQuery = repo.createQueryBuilder('customer').where('LOWER(customer.email) = :email', { email: email.toLowerCase() }).andWhere('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }).andWhere('customer.deleted_at IS NULL'); if (excludeId) emailQuery.andWhere('customer.id != :excludeId', { excludeId }); if (await emailQuery.getOne()) throw new AppError(409, 'A customer with this email already exists'); } }
 const DUPLICATE_ENQUIRY_MESSAGE = 'This customer already has an enquiry for this product.';
-function identityLockName(type: 'mobile' | 'email', value: string) {
-  return `crm-customer-${createHash('sha256').update(`${type}:${value}`).digest('hex').slice(0, 48)}`;
-}
 async function acquireIdentityLocks(queryRunner: import('typeorm').QueryRunner, mobile: string, email?: string) {
-  const lockNames = [identityLockName('mobile', normalizeMobile(mobile)), ...(email ? [identityLockName('email', email.trim().toLowerCase())] : [])].sort();
+  const lockNames = [customerIdentityLockName('mobile', normalizeMobile(mobile)), ...(email ? [customerIdentityLockName('email', email.trim().toLowerCase())] : [])].sort();
   const acquired: string[] = [];
   for (const name of lockNames) {
     const result = await queryRunner.query('SELECT GET_LOCK(?, 15) AS acquired', [name]);
