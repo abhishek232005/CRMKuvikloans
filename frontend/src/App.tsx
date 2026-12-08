@@ -80,7 +80,7 @@ function PermissionOnly({ permission, children }: { permission: string; children
 }
 function CallingAccessOnly() {
   const { can } = useAuth();
-  const permitted = ['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage'].some(can);
+  const permitted = ['calling.campaigns.view', 'calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage', 'calling.history.view'].some(can);
   return permitted ? <CallingPage /> : <Navigate to="/dashboard" replace />;
 }
 function DefaultRouteRedirect() {

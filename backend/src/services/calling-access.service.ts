@@ -5,7 +5,7 @@ import { CallingAssignment, CallingCampaign, CallingCampaignCustomer, CallingCam
 import { Role, User, UserRole, Team } from '../entities/access.entities';
 import type { AuthenticatedUser } from './auth.service';
 import { AppError } from '../middleware/error-handler';
-import { assertCallingPermission, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
+import { assertCallingPermission, hasCallingOperationalManagerRole, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
 import { campaignTeamsWithinScope } from './calling-team-scope';
 
 async function assertAsmCampaignTeamScope(auth: AuthenticatedUser, campaignId: string): Promise<string[]> {
@@ -39,6 +39,17 @@ export async function listVisibleCampaignIds(auth: AuthenticatedUser): Promise<s
     }
     return scopedIds;
   }
+  if (hasCallingOperationalManagerRole(auth)) {
+    const manager = await AppDataSource.getRepository(User).findOne({ where: { id: auth.id }, select: ['id', 'teamId'] });
+    if (!manager?.teamId) return [];
+    const rows = await AppDataSource.getRepository(CallingCampaign).createQueryBuilder('campaign')
+      .leftJoin(CallingCampaignTeam, 'campaignTeam', 'campaignTeam.campaign_id = campaign.id')
+      .select('campaign.id', 'campaignId')
+      .where('campaign.deleted_at IS NULL')
+      .andWhere('(campaign.scope_type = :organizationScope OR campaignTeam.team_id = :teamId)', { organizationScope: 'ORGANIZATION', teamId: manager.teamId })
+      .distinct(true).getRawMany<{ campaignId: string }>();
+    return rows.map(row => row.campaignId);
+  }
   if (hasCallingRole(auth, 'sales_executive')) {
     const rows = await AppDataSource.getRepository(CallingAssignment).createQueryBuilder('assignment')
       .innerJoin(CallingCampaignCustomer, 'campaignCustomer', 'campaignCustomer.id = assignment.campaign_customer_id')
@@ -69,6 +80,13 @@ export async function assertCampaignAccess(auth: AuthenticatedUser, campaignId: 
     await assertAsmCampaignTeamScope(auth, campaignId);
     return campaign;
   }
+  if (hasCallingOperationalManagerRole(auth)) {
+    const manager = await AppDataSource.getRepository(User).findOne({ where: { id: auth.id }, select: ['id', 'teamId'] });
+    if (!manager?.teamId) throw new AppError(403, 'No team is configured for this calling manager');
+    const teamMapped = await AppDataSource.getRepository(CallingCampaignTeam).existsBy({ campaignId, teamId: manager.teamId });
+    if (campaign.scopeType !== CallingCampaignScope.ORGANIZATION && !teamMapped) throw new AppError(403, 'This campaign is outside your authorized team scope');
+    return campaign;
+  }
   if (hasCallingRole(auth, 'sales_executive')) {
     const assigned = await AppDataSource.getRepository(CallingAssignment).createQueryBuilder('assignment')
       .innerJoin(CallingCampaignCustomer, 'campaignCustomer', 'campaignCustomer.id = assignment.campaign_customer_id')
@@ -88,6 +106,11 @@ export async function authorizedTeamIds(auth: AuthenticatedUser, campaign: Calli
   }
   if (hasCallingRole(auth, 'area_sales_manager')) {
     return assertAsmCampaignTeamScope(auth, campaign.id);
+  }
+  if (hasCallingOperationalManagerRole(auth)) {
+    await assertCampaignAccess(auth, campaign.id, CALLING_PERMISSION.CAMPAIGNS_VIEW);
+    const manager = await AppDataSource.getRepository(User).findOne({ where: { id: auth.id }, select: ['id', 'teamId'] });
+    return manager?.teamId ? [manager.teamId] : [];
   }
   throw new AppError(403, 'This role cannot assign campaign customers');
 }
@@ -110,6 +133,16 @@ export async function assertCampaignCustomerAccess(auth: AuthenticatedUser, camp
       .where('assignment.campaign_customer_id = :campaignCustomerId AND assignment.ended_at IS NULL AND employee.team_id IN (:...teamIds)', { campaignCustomerId, teamIds })
       .getExists();
     if (!activeAssignments) throw new AppError(403, 'This customer is outside your authorized team scope');
+    return row;
+  }
+  if (hasCallingOperationalManagerRole(auth)) {
+    const teamIds = await authorizedTeamIds(auth, campaign);
+    if (!teamIds?.length) throw new AppError(403, 'No team is configured for this calling manager');
+    const visible = await AppDataSource.getRepository(CallingAssignment).createQueryBuilder('assignment')
+      .innerJoin(User, 'employee', 'employee.id = assignment.employee_id AND employee.deleted_at IS NULL')
+      .where('assignment.campaign_customer_id = :campaignCustomerId AND assignment.ended_at IS NULL AND employee.team_id IN (:...teamIds)', { campaignCustomerId, teamIds })
+      .getExists();
+    if (!visible) throw new AppError(403, 'This customer is outside your authorized team scope');
     return row;
   }
   return row;

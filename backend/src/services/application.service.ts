@@ -67,6 +67,7 @@ export async function createApplication(input: ApplicationInput, userId?: string
     await validateApplicationReferences(manager, input);
     const application = await manager.getRepository(LoanApplication).save({
       ...input,
+        createdByUserId: userId,
       businessId: await nextBusinessId(manager, 'application'),
       requestedAmount: input.requestedAmount.toFixed(2),
       status: ApplicationStatus.DRAFT,

@@ -29,7 +29,9 @@ export const exportPerformance: RequestHandler = async (req, res, next) => {
   try {
     const filters = dashboardFilters.parse(req.query);
     const report = await getCallingDashboardReport(req.auth!, filters);
+    const customerCalls = report.customerCalls ?? [];
     if (report.employees.length > 10000) throw new AppError(413, 'Performance report exceeds the export limit');
+    if (customerCalls.length > 10000) throw new AppError(413, 'Customer call detail report exceeds the export limit');
     const ExcelJS = require('exceljs-hardened');
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Calling Performance');
@@ -61,6 +63,15 @@ export const exportPerformance: RequestHandler = async (req, res, next) => {
       row.callbackCount, row.completionPercent,
     ]);
     for (const rowNumber of [1, 2, 8, 18]) sheet.getRow(rowNumber).font = { bold: true };
+    const details = workbook.addWorksheet('Customer Call Details');
+    details.columns = [{ width: 28 }, { width: 28 }, { width: 22 }, { width: 18 }, { width: 20 }, { width: 25 }, { width: 24 }, { width: 22 }, { width: 24 }, { width: 50 }];
+    details.addRow(['Customer', 'Mobile', 'Campaign', 'Campaign Code', 'Employee', 'Call Date / Time', 'Connection Status', 'Outcome', 'Callback Date / Time', 'Previous Remarks']);
+    for (const row of customerCalls) details.addRow([
+      row.customerName, row.mobile, row.campaignName, row.campaignCode, row.employeeName, row.callDateTime,
+      row.connectionStatus ?? '', row.outcome ?? '', row.callbackAt ?? '', row.remarks ?? '',
+    ]);
+    details.getRow(1).font = { bold: true };
+    details.views = [{ state: 'frozen', ySplit: 1 }];
     const buffer = await workbook.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="calling-performance.xlsx"');

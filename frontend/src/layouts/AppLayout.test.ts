@@ -33,6 +33,12 @@ describe('role navigation', () => {
     expect(items.map(item => item.to)).toEqual(['/dashboard', '/customers', '/calling', '/leads']);
   });
 
+  it('shows Calling to callback/history-only operational users', () => {
+    const granted = new Set(['customers.view', 'calling.campaigns.view', 'calling.callbacks.manage', 'calling.history.view']);
+    const items = getNavigation(permission => granted.has(permission), false, false);
+    expect(items.map(item => item.to)).toContain('/calling');
+  });
+
   it('shows Calling to both full-access organization-admin roles with the same permission set', () => {
     const callingPermissions = new Set(['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage']);
     const can = (permission: string) => callingPermissions.has(permission);

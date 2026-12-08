@@ -16,8 +16,10 @@ import {
   User,
   UserRole,
 } from "../entities/access.entities";
-import { AuditAction, LeadStatus, RecordStatus } from "../constants/enums";
+import { ApplicationStatus, AuditAction, DisbursementStatus, LeadStatus, RecordStatus } from "../constants/enums";
+import { Disbursement, LoanApplication } from '../entities/lifecycle.entities';
 import { nextBusinessId } from "../services/business-id.service";
+import { onlyCrmCustomers } from "../services/crm-customer-scope";
 import { AppError } from "../middleware/error-handler";
 import { AuditLog } from "../entities/work-finance.entities";
 import {
@@ -53,6 +55,12 @@ const leadInput = z.object({
       ]),
     )
     .optional(),
+  sourceDetails: z.object({
+    branchName: z.string().trim().min(1).max(180).optional(),
+    dsaName: z.string().trim().min(1).max(180).optional(),
+    employeeId: z.string().uuid().optional(),
+    employeeName: z.string().trim().min(1).max(180).optional(),
+  }).optional(),
 });
 const optionalUuid = z.preprocess(
   (value) => (value === "" ? undefined : value),
@@ -135,6 +143,17 @@ async function validateReferences(data: z.infer<typeof leadInput>) {
     });
     if (!user || user.status !== RecordStatus.ACTIVE)
       throw new AppError(400, "Assigned employee must be active");
+  }
+  if (data.sourceId) {
+    const source = await AppDataSource.getRepository(LeadSource).findOneBy({ id: data.sourceId });
+    const details = data.sourceDetails;
+    if (source?.name === "Branch" && !details?.branchName?.trim()) throw new AppError(400, "Branch name is required for this lead source");
+    if (source?.name === "DSA" && !details?.dsaName?.trim()) throw new AppError(400, "DSA name is required for this lead source");
+    if (source?.name === "Employee") {
+      if (!details?.employeeId) throw new AppError(400, "Select an active employee for this lead source");
+      const employee = await AppDataSource.getRepository(User).findOneBy({ id: details.employeeId, status: RecordStatus.ACTIVE });
+      if (!employee) throw new AppError(400, "Employee must be active");
+    }
   }
 }
 async function auditLead(
@@ -292,7 +311,7 @@ export const createLead: RequestHandler = async (req, res, next) => {
     if (!req.auth?.permissions.includes("leads.assign"))
       data.assignedToId = req.auth?.id;
     await validateReferences(data);
-    const { notes, productData, ...leadData } = data;
+    const { notes, productData, sourceDetails, ...leadData } = data;
     const lead = await AppDataSource.transaction(async (manager) =>
       manager
         .getRepository(Lead)
@@ -302,10 +321,11 @@ export const createLead: RequestHandler = async (req, res, next) => {
           requiredAmount: data.requiredAmount.toFixed(2),
           businessId: await nextBusinessId(manager, "lead"),
           snapshot:
-            notes || productData
+            notes || productData || sourceDetails
               ? {
                   ...(notes ? { notes } : {}),
                   ...(productData ? { productData } : {}),
+                  ...(sourceDetails ? { sourceDetails } : {}),
                 }
               : undefined,
         }),
@@ -601,7 +621,11 @@ export const updateLead: RequestHandler = async (req, res, next) => {
     const assigneeChanged =
       data.assignedToId !== undefined &&
       data.assignedToId !== previousAssignedToId;
-    const candidate = { ...lead, ...data } as z.infer<typeof leadInput>;
+    const candidate = {
+      ...lead,
+      ...data,
+      sourceDetails: data.sourceDetails ?? lead.snapshot?.sourceDetails as z.infer<typeof leadInput>["sourceDetails"],
+    } as z.infer<typeof leadInput>;
     const linkedCustomerUnchanged = candidate.customerId === lead.customerId;
     if (
       !linkedCustomerUnchanged &&
@@ -609,19 +633,20 @@ export const updateLead: RequestHandler = async (req, res, next) => {
     )
       throw new AppError(403, "You do not have access to this customer");
     await validateReferences(candidate);
-    const { notes, productData, ...leadData } = data;
+    const { notes, productData, sourceDetails, ...leadData } = data;
     Object.assign(
       lead,
       leadData,
       data.requiredAmount !== undefined
         ? { requiredAmount: data.requiredAmount.toFixed(2) }
         : {},
-      notes !== undefined || productData !== undefined
+      notes !== undefined || productData !== undefined || sourceDetails !== undefined
         ? {
             snapshot: {
               ...(lead.snapshot ?? {}),
               ...(notes !== undefined ? { notes } : {}),
               ...(productData !== undefined ? { productData } : {}),
+              ...(sourceDetails !== undefined ? { sourceDetails } : {}),
             },
           }
         : {},
@@ -668,7 +693,10 @@ export const updateLeadFollowUp: RequestHandler = async (req, res, next) => {
     }
     if (!lead.customerId)
       throw new AppError(400, "This lead has no linked customer");
-    const data = leadFollowUpUpdateInput.parse(req.body);
+    const data = leadFollowUpUpdateInput.extend({
+      actualDisbursedAmount: z.coerce.number().positive().optional(),
+      disbursedAt: z.coerce.date().optional(),
+    }).parse(req.body);
     const customer = await AppDataSource.getRepository(Customer).findOneBy({
       id: lead.customerId,
     });
@@ -678,17 +706,42 @@ export const updateLeadFollowUp: RequestHandler = async (req, res, next) => {
       followUpType: enquiry.followUpType ?? customer.followUpType,
       currentStatus: enquiry.currentStatus ?? customer.currentStatus,
     };
-    lead.snapshot = { ...(lead.snapshot ?? {}), enquiry: { ...enquiry, followUpType: data.followUpType, currentStatus: data.currentStatus } };
-    await AppDataSource.getRepository(Lead).save(lead);
-    await auditLead(req.auth?.id, AuditAction.STATUS_CHANGE, lead.id, {
-      followUpType: {
-        from: previous.followUpType ?? null,
-        to: data.followUpType,
-      },
-      currentStatus: {
-        from: previous.currentStatus ?? null,
-        to: data.currentStatus,
-      },
+    const isFullyDisbursed = data.currentStatus === 'Fully Disbursement';
+    if (isFullyDisbursed && !data.actualDisbursedAmount) throw new AppError(400, 'Enter the actual fully disbursed amount');
+    const actualDisbursedAmount = data.actualDisbursedAmount;
+    await AppDataSource.transaction(async manager => {
+      lead.snapshot = { ...(lead.snapshot ?? {}), enquiry: { ...enquiry, followUpType: data.followUpType, currentStatus: data.currentStatus } };
+      await manager.getRepository(Lead).save(lead);
+      if (isFullyDisbursed) {
+        if (!lead.productId) throw new AppError(400, 'A loan product is required before recording a disbursement');
+        const existing = await manager.getRepository(Disbursement).createQueryBuilder('disbursement')
+          .innerJoin(LoanApplication, 'application', 'application.id = disbursement.application_id')
+          .where('application.lead_id = :leadId', { leadId: lead.id })
+          .andWhere('application.deleted_at IS NULL AND disbursement.deleted_at IS NULL')
+          .andWhere('disbursement.status = :status', { status: DisbursementStatus.FULLY_DISBURSED })
+          .getOne();
+        if (existing) {
+          if (Number(existing.amount) !== actualDisbursedAmount) throw new AppError(409, 'A fully disbursed amount is already recorded for this lead; update it from the application record');
+        } else {
+          const application = await manager.getRepository(LoanApplication).save({
+            businessId: await nextBusinessId(manager, 'application'), customerId: lead.customerId!, leadId: lead.id,
+            productId: lead.productId!, assignedRmId: lead.assignedToId,
+            // Financial credit never follows reassignment: preserve the lead's immutable creator.
+            createdByUserId: lead.createdByUserId,
+            requestedAmount: Number(lead.requiredAmount ?? actualDisbursedAmount).toFixed(2), approvedAmount: actualDisbursedAmount!.toFixed(2),
+            status: ApplicationStatus.FULLY_DISBURSED,
+          });
+          const disbursement = await manager.getRepository(Disbursement).save({
+            businessId: await nextBusinessId(manager, 'disbursement'), applicationId: application.id,
+            amount: actualDisbursedAmount!.toFixed(2), disbursedAt: data.disbursedAt ?? new Date(), status: DisbursementStatus.FULLY_DISBURSED,
+          });
+          await manager.getRepository(AuditLog).save([
+            { userId: req.auth?.id, action: AuditAction.CREATE, module: 'applications', entityType: 'LoanApplication', entityId: application.id, newValue: { source: 'lead_follow_up', leadId: lead.id, status: application.status } },
+            { userId: req.auth?.id, action: AuditAction.CREATE, module: 'applications', entityType: 'Disbursement', entityId: disbursement.id, newValue: { source: 'lead_follow_up', amount: disbursement.amount, status: disbursement.status } },
+          ]);
+        }
+      }
+      await manager.getRepository(AuditLog).save({ userId: req.auth?.id, action: AuditAction.STATUS_CHANGE, module: 'leads', entityType: 'Lead', entityId: lead.id, newValue: { followUpType: { from: previous.followUpType ?? null, to: data.followUpType }, currentStatus: { from: previous.currentStatus ?? null, to: data.currentStatus } } });
     });
     res.json({
       success: true,
@@ -764,6 +817,7 @@ export const referenceData: RequestHandler = async (req, res, next) => {
         "customer.mobile",
       ])
       .orderBy("customer.fullName", "ASC");
+    onlyCrmCustomers(customersQuery);
     scopeCustomers(customersQuery, req.auth);
     const leadsQuery = AppDataSource.getRepository(Lead)
       .createQueryBuilder("lead")

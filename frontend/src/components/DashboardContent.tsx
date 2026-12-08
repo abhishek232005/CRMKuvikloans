@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { AmountPerformance } from './AmountPerformance';
 
 type Slice = { label: string; count: number };
 type Target = {
@@ -20,14 +21,13 @@ type Campaign = {
   startsOn: string;
   endsOn: string;
   target: number;
-  generatedLeads?: number;
   progress?: Target;
   mine?: Target;
   status?: Status;
-  contributions?: { id: string; name: string; leads: number }[];
 };
-type Champion = { id: string; name: string; leads: number; achievementPercent?: number | null; contributionPercent?: number };
-type Achievements = { weekly: { state: 'provisional' | 'finalized'; weekStart: string; winners: Champion[] }; monthly: { state: 'provisional' | 'finalized'; month: string; winners: Champion[] }; campaign: { state: 'provisional' | 'finalized'; startsOn: string; endsOn: string; winners: Champion[] } | null };
+type Champion = { id: string; name: string; leads?: number; achievementPercent?: number | null };
+type CampaignChampion = { id: string; name: string; amount: number; contributionPercent: number };
+type Achievements = { weekly: { state: 'provisional' | 'finalized'; weekStart: string; winners: Champion[] }; monthly: { state: 'provisional' | 'finalized'; month: string; winners: Champion[] }; campaign: { state: 'provisional' | 'finalized'; startsOn: string; endsOn: string; winners: CampaignChampion[] } | null };
 type MyData = {
   month: string;
   kpis: {
@@ -96,6 +96,7 @@ type AdminData = {
   achievements: Achievements;
 };
 const fmt = new Intl.NumberFormat("en-IN");
+const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const palette = [
   "#2786f5",
   "#0fb7b5",
@@ -124,12 +125,12 @@ function Icon({ children }: { children: string }) {
 function InitialAvatar({ name }: { name: string }) { return <span className="champion-avatar" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>; }
 function WinnerNames({ winners }: { winners: Champion[] }) { return <>{winners.map(winner => <span className="champion-person" key={winner.id}><InitialAvatar name={winner.name} /><b>{winner.name}</b></span>)}</>; }
 function TeamAchievements({ data }: { data: Achievements }) {
-  const cards: { key: 'weekly' | 'monthly' | 'campaign'; icon: string; title: string; period: string; detail: (winner: Champion) => string; state: string; winners: Champion[] }[] = [
-    { key: 'weekly', icon: '🏆', title: 'Weekly Champion', period: `Week of ${data.weekly.weekStart}`, detail: winner => `${winner.leads} verified leads`, state: data.weekly.state, winners: data.weekly.winners },
-    { key: 'monthly', icon: '🥇', title: 'Monthly Champion', period: monthText(data.monthly.month), detail: winner => `${winner.leads} leads${winner.achievementPercent === null || winner.achievementPercent === undefined ? '' : ` · ${winner.achievementPercent}% achievement`}`, state: data.monthly.state, winners: data.monthly.winners },
-    { key: 'campaign', icon: '🚀', title: 'Campaign Champion', period: data.campaign ? `${data.campaign.startsOn} – ${data.campaign.endsOn}` : 'Campaign not configured', detail: winner => `${winner.leads} leads${winner.contributionPercent === undefined ? '' : ` · ${winner.contributionPercent}% contribution`}`, state: data.campaign?.state ?? 'not configured', winners: data.campaign?.winners ?? [] },
+  const cards: { key: 'weekly' | 'monthly' | 'campaign'; icon: string; title: string; period: string; detail: (winner: Champion | CampaignChampion) => string; state: string; winners: (Champion | CampaignChampion)[] }[] = [
+    { key: 'weekly', icon: '🏆', title: 'Weekly Champion', period: `Week of ${data.weekly.weekStart}`, detail: winner => `${'leads' in winner ? winner.leads : 0} verified leads`, state: data.weekly.state, winners: data.weekly.winners },
+    { key: 'monthly', icon: '🥇', title: 'Monthly Champion', period: monthText(data.monthly.month), detail: winner => { const achievement = 'achievementPercent' in winner ? winner.achievementPercent : undefined; return `${'leads' in winner ? winner.leads : 0} leads${achievement === null || achievement === undefined ? '' : ` · ${achievement}% achievement`}`; }, state: data.monthly.state, winners: data.monthly.winners },
+    { key: 'campaign', icon: '🚀', title: 'Campaign Amount Champion', period: data.campaign ? `${data.campaign.startsOn} – ${data.campaign.endsOn}` : 'Campaign not configured', detail: winner => 'amount' in winner ? `${currency.format(winner.amount)} disbursed · ${winner.contributionPercent}% contribution` : 'No verified disbursement amount', state: data.campaign?.state ?? 'not configured', winners: data.campaign?.winners ?? [] },
   ];
-  return <section className="achievements-shell" aria-label="Team Achievements"><div className="achievements-intro"><span>🏆</span><div><p>TEAM ACHIEVEMENTS</p><h2>Celebrating excellence</h2><small>Creator-attributed results only</small></div></div><div className="champion-grid">{cards.map(card => <article key={card.key} className="champion-card"><header><span>{card.icon}</span><b>{card.title}</b><em className={card.state === 'finalized' ? 'finalized' : ''}>{card.state}</em></header>{card.winners.length ? <><WinnerNames winners={card.winners} /><div className="champion-details">{card.winners.map(winner => <span key={winner.id}>{card.detail(winner)}</span>)}</div><p>{card.winners.length > 1 ? 'Joint champions — tied on verified creator leads.' : 'Congratulations on a standout performance!'}</p></> : <p className="no-champion">No qualifying winner for this period.</p>}<small>{card.period}</small></article>)}</div></section>;
+  return <section className="achievements-shell" aria-label="Team Achievements"><div className="achievements-intro"><span>🏆</span><div><p>TEAM ACHIEVEMENTS</p><h2>Celebrating excellence</h2><small>Verified creator-attributed results</small></div></div><div className="champion-grid">{cards.map(card => <article key={card.key} className="champion-card"><header><span>{card.icon}</span><b>{card.title}</b><em className={card.state === 'finalized' ? 'finalized' : ''}>{card.state}</em></header>{card.winners.length ? <><WinnerNames winners={card.winners} /><div className="champion-details">{card.winners.map(winner => <span key={winner.id}>{card.detail(winner)}</span>)}</div><p>{card.winners.length > 1 ? card.key === 'campaign' ? 'Joint champions — tied on verified disbursed amounts.' : 'Joint champions — tied on verified creator leads.' : 'Congratulations on a standout performance!'}</p></> : <p className="no-champion">No qualifying winner for this period.</p>}<small>{card.period}</small></article>)}</div></section>;
 }
 function Metric({
   tone,
@@ -353,10 +354,10 @@ function CampaignCard({
   if (!campaign)
     return (
       <article className="performance-card campaign-card">
-        <h2>7-Month Campaign</h2>
+        <h2>Campaign Progress</h2>
         <p className="empty-state">
           Campaign is not configured yet. An administrator must set the start
-          date, end date and lead target.
+          date, end date and total amount target.
         </p>
       </article>
     );
@@ -365,22 +366,23 @@ function CampaignCard({
     <article className="performance-card campaign-card">
       <div className="card-title">
         <Icon>◎</Icon>
-        <h2>7-Month Campaign Progress</h2>
+        <h2>Campaign Progress</h2>
       </div>
       <p className="status-note">
         {campaign.startsOn} to {campaign.endsOn}
       </p>
+      <p className="status-note">Verified fully disbursed loan amounts during this campaign</p>
       <div className="target-numbers">
         <b>
-          {data.achieved} / {data.target}
+          {currency.format(data.achieved)} / {data.target === null ? "—" : currency.format(data.target)}
         </b>
-        <em>{data.percent ?? "—"}%</em>
+        <em>{data.percent === null ? "—" : `${data.percent}%`}</em>
       </div>
       <Progress value={data} />
       <p className="target-copy">
         {data.remaining === null
           ? "Target not configured"
-          : `${data.remaining} leads remaining`}
+          : `${currency.format(data.remaining)} remaining`}
       </p>
       {mine && campaign.status && (
         <p className="campaign-status">
@@ -424,6 +426,7 @@ function MyPerformance({
         subtitle="Track your customers, leads and achieve your targets"
       />
       <TeamAchievements data={data.achievements} />
+      <AmountPerformance />
       <section className="metric-grid">
         <Metric
           tone="blue-card"
@@ -558,11 +561,12 @@ function AdminPerformance({
   month: string;
   setMonth: (value: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [campaignForm, setCampaignForm] = useState({
     startDate: "",
     endDate: "",
-    leadTarget: "",
+    amountTarget: "",
   });
   const query = useQuery<AdminData>({
     queryKey: ["admin-performance", month, search],
@@ -573,6 +577,11 @@ function AdminPerformance({
         })
       ).data.data,
   });
+  useEffect(() => {
+    const campaign = query.data?.campaign;
+    if (!campaign) return;
+    setCampaignForm({ startDate: campaign.startsOn, endDate: campaign.endsOn, amountTarget: String(campaign.target ?? 0) });
+  }, [query.data?.campaign?.startsOn, query.data?.campaign?.endsOn, query.data?.campaign?.target]);
   const saveTarget = async (
     id: string,
     customerTarget: number,
@@ -588,10 +597,13 @@ function AdminPerformance({
   const saveCampaign = async () => {
     await api.put("/dashboard/performance/campaign", {
       ...campaignForm,
-      leadTarget: Number(campaignForm.leadTarget),
+      amountTarget: Number(campaignForm.amountTarget),
     });
-    setCampaignForm({ startDate: "", endDate: "", leadTarget: "" });
-    await query.refetch();
+    await Promise.all([
+      query.refetch(),
+      queryClient.invalidateQueries({ queryKey: ["my-performance"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-performance"] }),
+    ]);
   };
   if (query.isLoading)
     return (
@@ -612,6 +624,7 @@ function AdminPerformance({
         subtitle="Weekly, monthly and campaign performance"
       />
       <TeamAchievements data={data.achievements} />
+      <AmountPerformance admin />
       {winner ? (
         <section className="best-performer">
           <div className="trophy">🏆</div>
@@ -696,7 +709,7 @@ function AdminPerformance({
       </section>
       <article className="performance-card campaign-config">
         <h2>Campaign Configuration</h2>
-        <p>Set dates and total lead target. Nothing is assumed until saved.</p>
+        <p>Set dates and total amount target. Actual fully disbursed amounts are used for progress.</p>
         <div>
           <input
             aria-label="Campaign start date"
@@ -718,15 +731,17 @@ function AdminPerformance({
             }
           />
           <input
-            aria-label="Campaign lead target"
+            aria-label="Campaign total amount target"
             type="number"
-            min="1"
-            placeholder="Total lead target"
-            value={campaignForm.leadTarget}
+            min="0"
+            step="0.01"
+            inputMode="decimal"
+            placeholder="Total Amount Target (₹)"
+            value={campaignForm.amountTarget}
             onChange={(event) =>
               setCampaignForm({
                 ...campaignForm,
-                leadTarget: event.target.value,
+                amountTarget: event.target.value,
               })
             }
           />
@@ -734,7 +749,7 @@ function AdminPerformance({
             disabled={
               !campaignForm.startDate ||
               !campaignForm.endDate ||
-              !campaignForm.leadTarget
+              campaignForm.amountTarget === "" || Number(campaignForm.amountTarget) < 0
             }
             onClick={() => void saveCampaign()}
           >

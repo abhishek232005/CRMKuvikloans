@@ -3,7 +3,8 @@ import ExcelJS from 'exceljs-hardened';
 import { deflateRawSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CALLING_IMPORT_MAX_BYTES, CALLING_IMPORT_MAX_ROWS, CALLING_IMPORT_MAX_UNCOMPRESSED_BYTES, CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS, CALLING_IMPORT_XLSX_WORKER_MEMORY_MB, parseCallingUpload, parseCsvBuffer, runLimitedImportWorker, validateExtendedXlsxRanges } from '../services/calling-import-parser';
+import { CALLING_IMPORT_MAX_BYTES, CALLING_IMPORT_MAX_ROWS, CALLING_IMPORT_MAX_UNCOMPRESSED_BYTES, CALLING_IMPORT_XLSX_MAX_CONCURRENT_WORKERS, CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS, CALLING_IMPORT_XLSX_WORKER_MEMORY_MB, parseCallingUpload, parseCsvBuffer, runLimitedImportWorker, validateExtendedXlsxRanges } from '../services/calling-import-parser';
+import { validateMappedCallingRows } from '../services/calling-import-validation';
 
 function crc32(bytes: Buffer) {
   let crc = 0xffffffff;
@@ -60,7 +61,7 @@ describe('calling import parser', () => {
     const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
     const parsed = await parseCallingUpload('customers.xlsx', bytes);
     expect(parsed.rows).toEqual([['Sample Customer', '9876543210']]);
-  });
+  }, 15000);
 
   it('parses the downloadable Calling import template and its synthetic preview rows', async () => {
     const bytes = readFileSync(resolve(process.cwd(), '../frontend/public/templates/calling-import-template.xlsx'));
@@ -68,7 +69,23 @@ describe('calling import parser', () => {
     expect(parsed.headers).toEqual(['Customer Name', 'Mobile', 'Email', 'City', 'State', 'Loan Type', 'Required Loan Amount', 'Employment Type', 'Monthly Income', 'Remarks']);
     expect(parsed.rows).toHaveLength(2);
     expect(parsed.rows[0][0]).toBe('DEMO Preview Row 1');
-  });
+  }, 15000);
+
+  it('maps XLSX and CSV headers with capitalization, spaces, and common-name variations', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Customers');
+    sheet.addRow(['CUSTOMER FULL NAME', 'Mobile-Number', 'E-mail Address']);
+    sheet.addRow(['Synthetic XLSX Customer', '9876543210', 'xlsx@example.invalid']);
+    const parsedXlsx = await parseCallingUpload('header-variations.xlsx', Buffer.from(await workbook.xlsx.writeBuffer()));
+    const xlsxRows = validateMappedCallingRows(parsedXlsx.rows.map((values, index) => ({ row: { rowNumber: index + 2 }, raw: { headers: parsedXlsx.headers, values } })), { fullName: 'customer full name', mobile: 'MOBILE number', email: 'email address' });
+    expect(xlsxRows[0].mapped).toEqual({ fullName: 'Synthetic XLSX Customer', mobile: '9876543210', email: 'xlsx@example.invalid' });
+    expect(xlsxRows[0].errors).toEqual([]);
+
+    const parsedCsv = parseCsvBuffer(Buffer.from('Applicant Name,Phone No.,Monthly Salary\nSynthetic CSV Customer,9876543211,45000'));
+    const csvRows = validateMappedCallingRows(parsedCsv.rows.map((values, index) => ({ row: { rowNumber: index + 2 }, raw: { headers: parsedCsv.headers, values } })), { fullName: 'Applicant Name', mobile: 'Phone No.', monthlyIncome: 'Monthly Salary' });
+    expect(csvRows[0].mapped).toEqual({ fullName: 'Synthetic CSV Customer', mobile: '9876543211', monthlyIncome: '45000' });
+    expect(csvRows[0].errors).toEqual([]);
+  }, 15000);
 
   it('skips an empty first worksheet and imports the first populated worksheet', async () => {
     const workbook = new ExcelJS.Workbook();
@@ -80,7 +97,7 @@ describe('calling import parser', () => {
     const parsed = await parseCallingUpload('multi-sheet-customers.xlsx', bytes);
     expect(parsed.headers).toEqual(['Customer Name', 'Mobile']);
     expect(parsed.rows).toEqual([['Synthetic Customer', '9876543210']]);
-  });
+  }, 15000);
 
   it('rejects a workbook when all worksheets are empty', async () => {
     const workbook = new ExcelJS.Workbook();
@@ -88,7 +105,7 @@ describe('calling import parser', () => {
     workbook.addWorksheet('Empty two');
     const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
     await expect(parseCallingUpload('empty-workbook.xlsx', bytes)).rejects.toThrow(/uploaded file is empty/i);
-  });
+  }, 15000);
 
   it('parses ordinary Excel workbooks with bounded print areas, merged cells, validation, and formatting', async () => {
     const workbook = new ExcelJS.Workbook();
@@ -142,15 +159,63 @@ describe('calling import parser', () => {
   });
 
   it('enforces parser worker timeout and configured heap limits', async () => {
-    expect(CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS).toBe(5000);
-    expect(CALLING_IMPORT_XLSX_WORKER_MEMORY_MB).toEqual({ oldGeneration: 128, youngGeneration: 32 });
+    expect(CALLING_IMPORT_MAX_ROWS).toBe(20000);
+    expect(CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS).toBe(60000);
+    expect(CALLING_IMPORT_XLSX_WORKER_MEMORY_MB).toEqual({ oldGeneration: 512, youngGeneration: 64 });
+    expect(CALLING_IMPORT_XLSX_MAX_CONCURRENT_WORKERS).toBe(1);
     await expect(runLimitedImportWorker('while (true) {}', new Uint8Array(), 100)).rejects.toThrow(/safety limit/);
     await expect(runLimitedImportWorker('const a=[]; while (true) a.push(new Array(10000).fill("x"));', new Uint8Array(), 5000)).rejects.toThrow(/resource limits|stopped unexpectedly/);
-  }, 10000);
+  }, 15000);
 
-  it('rejects files over the byte limit and CSVs over the row limit', async () => {
+  it('caps concurrent XLSX workers to keep memory use predictable', async () => {
+    const pending = runLimitedImportWorker<{ ready: boolean }>(
+      "const { parentPort } = require('node:worker_threads'); setTimeout(() => parentPort.postMessage({ ready: true }), 250);",
+      new Uint8Array(),
+    );
+    await expect(runLimitedImportWorker('parentPort.postMessage({ ready: true })', new Uint8Array())).rejects.toThrow(/already being processed/);
+    await expect(pending).resolves.toEqual({ ready: true });
+  }, 15000);
+
+  it('ignores the Node --watch worker control message and waits for the parser result', async () => {
+    const message = await runLimitedImportWorker<{ rows: string[][]; rowCount: number; columnCount: number }>(
+      "const { parentPort } = require('node:worker_threads'); parentPort.postMessage({ 'watch:require': [undefined] }); parentPort.postMessage({ 'watch:import': undefined }); parentPort.postMessage({ rows: [['Customer']], rowCount: 1, columnCount: 1 });",
+      new Uint8Array(),
+    );
+    expect(message).toEqual({ rows: [['Customer']], rowCount: 1, columnCount: 1 });
+  });
+
+  it('parses CSVs at the supported row boundaries and rejects row 20,001', () => {
+    for (const count of [1, 5000, 10000, 15000, 20000]) {
+      const csv = Buffer.from(`Name,Mobile\n${Array.from({ length: count }, (_, index) => `Synthetic ${index},987${String(index).padStart(7, '0')}`).join('\n')}`);
+      expect(parseCsvBuffer(csv).rows).toHaveLength(count);
+    }
+    const tooMany = Buffer.from(`Name,Mobile\n${Array.from({ length: 20001 }, (_, index) => `Synthetic ${index},987${String(index).padStart(7, '0')}`).join('\n')}`);
+    expect(() => parseCsvBuffer(tooMany)).toThrow(/20000 data rows/);
+  }, 30000);
+
+  it('parses XLSX files at the supported row boundaries and rejects row 20,001', async () => {
+    async function workbookWithDataRows(count: number) {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Customers');
+      sheet.addRow(['Name', 'Mobile']);
+      for (let start = 0; start < count; start += 1000) {
+        const end = Math.min(count, start + 1000);
+        const rows = Array.from({ length: end - start }, (_, offset) => {
+          const index = start + offset;
+          return [`Synthetic ${index}`, `987${String(index).padStart(7, '0')}`];
+        });
+        sheet.addRows(rows);
+      }
+      return Buffer.from(await workbook.xlsx.writeBuffer());
+    }
+    for (const count of [1, 5000, 10000, 15000, 20000]) {
+      const parsed = await parseCallingUpload(`synthetic-${count}.xlsx`, await workbookWithDataRows(count));
+      expect(parsed.rows).toHaveLength(count);
+    }
+    await expect(parseCallingUpload('synthetic-20001.xlsx', await workbookWithDataRows(20001))).rejects.toThrow(/20000 data rows/);
+  }, 240000);
+
+  it('rejects files over the byte limit', async () => {
     await expect(parseCallingUpload('large.csv', Buffer.alloc(CALLING_IMPORT_MAX_BYTES + 1, 65))).rejects.toThrow(/5 MB/);
-    const largeCsv = Buffer.from(`Name,Mobile\n${Array.from({ length: CALLING_IMPORT_MAX_ROWS + 1 }, (_, index) => `Customer ${index},9876543210`).join('\n')}`);
-    expect(() => parseCsvBuffer(largeCsv)).toThrow(/5000 data rows/);
   });
 });

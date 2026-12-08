@@ -19,6 +19,7 @@ import type { AuthenticatedUser } from '../services/auth.service';
 import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
 import { FULLY_DISBURSEMENT_FILTER, resolveCustomerStatusFilter } from '../utils/customer-status-filter';
 import { customerIdentityLockName } from '../utils/customer-identity-lock';
+import { onlyCrmCustomers } from '../services/crm-customer-scope';
 
 const statuses = Object.values(CustomerLifecycleStatus);
 const customerListStatuses = [...statuses, FULLY_DISBURSEMENT_FILTER] as unknown as [string, ...string[]];
@@ -59,6 +60,15 @@ async function findCustomerByIdentity(manager: import('typeorm').EntityManager, 
     .where('LOWER(TRIM(customer.email)) = :email', { email: email.trim().toLowerCase() })
     .orderBy('customer.createdAt', 'DESC').addOrderBy('customer.updatedAt', 'DESC').getOne() : null;
 }
+async function canReuseCustomerIdentity(customerId: string, auth?: AuthenticatedUser, manager: import('typeorm').EntityManager = AppDataSource.manager) {
+  if (!auth) return false;
+  if (!isPankaj(auth) && (auth.permissions.includes('customers.view_all') || auth.roles.some(role => ['super_admin', 'master_admin'].includes(role)))) return true;
+  const isManager = auth.roles.some(role => role.includes('manager') || role === 'business_head');
+  if (!isPankaj(auth) && !isManager && auth.roles.includes('sales_executive') && auth.permissions.includes('customers.create')) return true;
+  const query = manager.getRepository(Customer).createQueryBuilder('customer').where('customer.id = :customerId', { customerId });
+  scopeCustomers(query, auth);
+  return query.getExists();
+}
 async function findRelatedCustomerIds(manager: import('typeorm').EntityManager, customer: Pick<Customer, 'mobile' | 'email'>) {
   const mobile = normalizeMobile(customer.mobile);
   const email = customer.email?.trim().toLowerCase();
@@ -81,6 +91,10 @@ function groupCustomerIdentities(query: SelectQueryBuilder<Customer>, auth?: Aut
   }
   return query.andWhere(`NOT EXISTS (SELECT 1 FROM customers duplicateCustomer WHERE duplicateCustomer.deleted_at IS NULL AND duplicateCustomer.id <> customer.id AND (REGEXP_REPLACE(duplicateCustomer.mobile, '[^0-9]', '') = REGEXP_REPLACE(customer.mobile, '[^0-9]', '') OR (NULLIF(TRIM(duplicateCustomer.email), '') IS NOT NULL AND LOWER(TRIM(duplicateCustomer.email)) = LOWER(TRIM(customer.email)))) AND (duplicateCustomer.created_at > customer.created_at OR (duplicateCustomer.created_at = customer.created_at AND duplicateCustomer.id > customer.id)) ${duplicateVisibility})`, duplicateParams);
 }
+function scopeCustomerList(query: SelectQueryBuilder<Customer>, auth?: AuthenticatedUser) {
+  if (!auth || !auth.permissions.includes('leads.view') || isPankaj(auth) || auth.permissions.includes('customers.view_all') || auth.roles.some(role => ['super_admin', 'master_admin'].includes(role))) return scopeCustomers(query, auth);
+  return query.andWhere(`(customer.created_by_user_id = :viewerId OR customer.assigned_rm_id = :viewerId OR EXISTS (SELECT 1 FROM users customerTeamMember INNER JOIN teams customerTeam ON customerTeam.id = customerTeamMember.team_id AND customerTeam.deleted_at IS NULL WHERE customerTeam.manager_user_id = :viewerId AND (customerTeamMember.id = customer.created_by_user_id OR customerTeamMember.id = customer.assigned_rm_id)) OR EXISTS (SELECT 1 FROM leads visibleLead WHERE visibleLead.customer_id = customer.id AND visibleLead.deleted_at IS NULL AND (visibleLead.created_by_user_id = :viewerId OR visibleLead.assigned_to_id = :viewerId OR EXISTS (SELECT 1 FROM lead_shares visibleLeadShare WHERE visibleLeadShare.lead_id = visibleLead.id AND visibleLeadShare.deleted_at IS NULL AND (visibleLeadShare.shared_by_id = :viewerId OR visibleLeadShare.shared_to_id = :viewerId)) OR EXISTS (SELECT 1 FROM users leadTeamMember INNER JOIN teams leadTeam ON leadTeam.id = leadTeamMember.team_id AND leadTeam.deleted_at IS NULL WHERE leadTeam.manager_user_id = :viewerId AND (leadTeamMember.id = visibleLead.created_by_user_id OR leadTeamMember.id = visibleLead.assigned_to_id)))))`, { viewerId: auth.id });
+}
 async function hasDuplicateEnquiry(manager: import('typeorm').EntityManager, mobile: string, productKey: string, customerId?: string, productId?: string) {
   const normalizedMobile = normalizeMobile(mobile);
   const keyExists = await manager.getRepository(CustomerEnquiryKey).existsBy({ normalizedMobile, productKey });
@@ -99,6 +113,15 @@ export const checkDuplicateEnquiry: RequestHandler = async (req, res, next) => {
     res.json({ success: true, data: { duplicate: await hasDuplicateEnquiry(AppDataSource.manager, mobile, productKey, customer?.id, product?.id), customerId: customer?.id ?? null } });
   } catch (error) { next(error); }
 };
+export const findCustomerIdentity: RequestHandler = async (req, res, next) => {
+  try {
+    const { mobile, email } = z.object({ mobile: z.string().regex(/^\d{10}$/).optional(), email: z.string().email().max(180).optional() })
+      .refine(value => Boolean(value.mobile || value.email), { message: 'Enter a mobile number or email address' }).parse(req.query);
+    const customer = await findCustomerByIdentity(AppDataSource.manager, mobile ?? '', email);
+    if (!customer || !await canReuseCustomerIdentity(customer.id, req.auth)) return res.json({ success: true, data: { customer: null } });
+    res.json({ success: true, data: { customer: { id: customer.id, businessId: customer.businessId, fullName: customer.fullName, mobile: customer.mobile, email: customer.email ?? null } } });
+  } catch (error) { next(error); }
+};
 async function validateIntakeReferences(data: { preferredProductId?: string | null; preferredLoanType?: typeof CUSTOMER_LOAN_TYPES[number]; sourceId?: string; campaignId?: string; loanPurpose?: string }, userId?: string) {
   const [product, source, campaign, owner] = await Promise.all([
     data.preferredProductId ? AppDataSource.getRepository(LoanProduct).findOneBy({ id: data.preferredProductId, status: RecordStatus.ACTIVE }) : undefined,
@@ -113,7 +136,7 @@ async function validateIntakeReferences(data: { preferredProductId?: string | nu
   if (data.campaignId && !campaign) throw new AppError(400, 'Campaign not found');
   if (userId && (!owner || owner.status !== RecordStatus.ACTIVE)) throw new AppError(403, 'The authenticated lead owner must be active');
 }
-const leadSyncFields = ['preferredProductId', 'preferredLoanType', 'requestedLoanAmount', 'remark'];
+const leadSyncFields = ['preferredProductId', 'preferredLoanType', 'requestedLoanAmount', 'remark', 'leadSourceType', 'employeeName', 'channelName', 'onlineSourceName'];
 
 /** Applies the same scoped-view policy to detail and nested Customer routes. */
 export const ensureCustomerAccess: RequestHandler = async (req, _res, next) => {
@@ -124,6 +147,18 @@ export const ensureCustomerAccess: RequestHandler = async (req, _res, next) => {
       throw new AppError(exists ? 403 : 404, exists ? 'You do not have access to this customer' : 'Customer not found');
     }
     next();
+  } catch (error) { next(error); }
+};
+export const ensureCustomerDetailAccess: RequestHandler = async (req, _res, next) => {
+  try {
+    const customerId = String(req.params.id);
+    if (await requireAccessibleCustomer(customerId, req.auth)) return next();
+    const visibleLead = AppDataSource.getRepository(Lead).createQueryBuilder('lead')
+      .leftJoin('lead.customer', 'customer').where('lead.customer_id = :customerId', { customerId });
+    scopeLeads(visibleLead, req.auth);
+    if (await visibleLead.getExists()) return next();
+    const exists = await AppDataSource.getRepository(Customer).existsBy({ id: customerId });
+    next(new AppError(exists ? 403 : 404, exists ? 'You do not have access to this customer' : 'Customer not found'));
   } catch (error) { next(error); }
 };
 
@@ -177,7 +212,8 @@ export const listCustomers: RequestHandler = async (req, res, next) => {
     const qb = AppDataSource.getRepository(Customer).createQueryBuilder('customer')
       .leftJoinAndSelect('customer.createdBy', 'createdBy').leftJoinAndSelect('customer.assignedRm', 'assignedRm')
       .leftJoinAndSelect('customer.branch', 'branch').leftJoinAndSelect('customer.source', 'source');
-    scopeCustomers(qb, req.auth);
+    onlyCrmCustomers(qb);
+    scopeCustomerList(qb, req.auth);
     groupCustomerIdentities(qb, req.auth);
     if (query.search) qb.andWhere('(customer.full_name LIKE :search OR customer.business_id LIKE :search OR customer.mobile LIKE :search OR customer.email LIKE :search)', { search: `%${query.search}%` });
     const statusFilter = resolveCustomerStatusFilter(query.lifecycleStatus ?? query.status, query.currentStatus);
@@ -228,7 +264,7 @@ export const listCustomers: RequestHandler = async (req, res, next) => {
     }), pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } });
   } catch (error) { next(error); }
 };
-export const customerStats: RequestHandler = async (req, res, next) => { try { const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.lifecycle_status', 'status').addSelect('COUNT(*)', 'count').groupBy('customer.lifecycle_status'); scopeCustomers(query, req.auth); groupCustomerIdentities(query, req.auth); const rows = await query.getRawMany<{ status: CustomerLifecycleStatus; count: string }>(); const count = (status: CustomerLifecycleStatus) => Number(rows.find(row => row.status === status)?.count ?? 0); res.json({ success: true, data: { total: rows.reduce((sum, row) => sum + Number(row.count), 0), active: count(CustomerLifecycleStatus.ACTIVE), new: count(CustomerLifecycleStatus.NEW), loanProcessing: count(CustomerLifecycleStatus.LOAN_PROCESSING), loanDisbursed: count(CustomerLifecycleStatus.LOAN_DISBURSED), loanCompleted: count(CustomerLifecycleStatus.LOAN_COMPLETED) } }); } catch (error) { next(error); } };
+export const customerStats: RequestHandler = async (req, res, next) => { try { const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.lifecycle_status', 'status').addSelect('COUNT(*)', 'count').groupBy('customer.lifecycle_status'); onlyCrmCustomers(query); scopeCustomerList(query, req.auth); groupCustomerIdentities(query, req.auth); const rows = await query.getRawMany<{ status: CustomerLifecycleStatus; count: string }>(); const count = (status: CustomerLifecycleStatus) => Number(rows.find(row => row.status === status)?.count ?? 0); res.json({ success: true, data: { total: rows.reduce((sum, row) => sum + Number(row.count), 0), active: count(CustomerLifecycleStatus.ACTIVE), new: count(CustomerLifecycleStatus.NEW), loanProcessing: count(CustomerLifecycleStatus.LOAN_PROCESSING), loanDisbursed: count(CustomerLifecycleStatus.LOAN_DISBURSED), loanCompleted: count(CustomerLifecycleStatus.LOAN_COMPLETED) } }); } catch (error) { next(error); } };
 export const createCustomer: RequestHandler = async (req, res, next) => {
   try {
     const data = customerCreateInput.parse(req.body);
@@ -251,6 +287,7 @@ export const createCustomer: RequestHandler = async (req, res, next) => {
       await queryRunner.startTransaction();
       const manager = queryRunner.manager;
       customer = (await findCustomerByIdentity(manager, data.mobile, data.email))!;
+      if (customer && !await canReuseCustomerIdentity(customer.id, req.auth, manager)) throw new AppError(403, 'You do not have permission to reuse this customer profile');
       reusedCustomer = Boolean(customer);
       if (await hasDuplicateEnquiry(manager, data.mobile, data.preferredLoanType, customer?.id, preferredProductId)) throw new AppError(409, DUPLICATE_ENQUIRY_MESSAGE);
       if (!customer) {
@@ -389,6 +426,16 @@ export const updateCustomer: RequestHandler = async (req, res, next) => {
         if (data.preferredLoanType !== undefined || data.preferredProductId !== undefined) lead.productId = preferredProductId ?? null;
         if (data.requestedLoanAmount !== undefined) lead.requiredAmount = decimal(data.requestedLoanAmount);
         if (remark !== undefined) lead.snapshot = { ...(lead.snapshot ?? {}), ...(remark.trim() ? { notes: remark.trim() } : { notes: '' }) };
+        if (['leadSourceType', 'employeeName', 'channelName', 'onlineSourceName'].some(field => field in data)) {
+          const enquiry = (lead.snapshot?.enquiry as Record<string, unknown> | undefined) ?? {};
+          lead.snapshot = { ...(lead.snapshot ?? {}), enquiry: {
+            ...enquiry,
+            ...(data.leadSourceType !== undefined ? { leadSourceType: data.leadSourceType } : {}),
+            ...(data.employeeName !== undefined ? { employeeName: data.employeeName } : {}),
+            ...(data.channelName !== undefined ? { channelName: data.channelName } : {}),
+            ...(data.onlineSourceName !== undefined ? { onlineSourceName: data.onlineSourceName } : {}),
+          } };
+        }
         await manager.getRepository(Lead).save(lead);
       }
       return { customer, lead };

@@ -14,7 +14,7 @@ import { assertCampaignAccess } from './calling-access.service';
 import { nextBusinessId } from './business-id.service';
 import { customerIdentityLockName } from '../utils/customer-identity-lock';
 import { parseCallingUpload, type ParsedCallingFile } from './calling-import-parser';
-import { importFields, importMappingSchema, normalizeIndianMobile, resolveCallingImportRetry, validateMappedCallingRows } from './calling-import-validation';
+import { importFields, importMappingSchema, normalizeIndianMobile, resolveCallingImportRetry, summarizeCallingImportRows, validateMappedCallingRows } from './calling-import-validation';
 export { normalizeIndianMobile, resolveCallingImportRetry, validateMappedCallingRows } from './calling-import-validation';
 type ExistingMatch = { id: string; mobile: string; email?: string | null };
 const safeFileName = (name: string) => path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 255) || 'import';
@@ -30,12 +30,7 @@ function decryptJson<T>(value: string): T {
 }
 
 function countBatch(rows: CallingImportRow[]) {
-  const invalidRows = rows.filter(row => row.status === CallingImportRowStatus.INVALID).length;
-  const duplicateRows = rows.filter(row => row.status === CallingImportRowStatus.DUPLICATE).length;
-  const matchedRows = rows.filter(row => row.status === CallingImportRowStatus.MATCHED).length;
-  const skippedRows = rows.filter(row => row.status === CallingImportRowStatus.SKIPPED).length;
-  const validRows = rows.length - invalidRows - duplicateRows - skippedRows;
-  return { totalRows: rows.length, validRows, invalidRows, matchedRows, newRows: Math.max(0, validRows - matchedRows), duplicateRows };
+  return summarizeCallingImportRows(rows);
 }
 
 export async function uploadCallingFile(input: { auth: AuthenticatedUser; campaignId: string; idempotencyKey: string; file?: Express.Multer.File }) {
@@ -47,7 +42,7 @@ export async function uploadCallingFile(input: { auth: AuthenticatedUser; campai
   const batches = AppDataSource.getRepository(CallingImportBatch);
   const checksumMatch = await batches.findOneBy({ campaignId, fileChecksumSha256 });
   const keyMatch = await batches.findOneBy({ campaignId, idempotencyKey });
-  const retryState = resolveCallingImportRetry(checksumMatch, Boolean(keyMatch), idempotencyKey);
+  const retryState = resolveCallingImportRetry(checksumMatch, keyMatch);
   if (retryState === 'retry' && checksumMatch) {
     return { batch: safeBatch(checksumMatch), headers: rowHeaders(parsed), retry: true };
   }
@@ -73,8 +68,9 @@ export async function uploadCallingFile(input: { auth: AuthenticatedUser; campai
     const dbError = error as { code?: string; driverError?: { code?: string } };
     if (dbError.code !== 'ER_DUP_ENTRY' && dbError.driverError?.code !== 'ER_DUP_ENTRY') throw error;
     const existing = await batches.findOneBy({ campaignId, fileChecksumSha256 });
-    if (existing?.idempotencyKey === idempotencyKey) return existing;
-    throw new AppError(409, 'This import file or idempotency key was already used');
+    const keyConflict = await batches.findOneBy({ campaignId, idempotencyKey });
+    if (resolveCallingImportRetry(existing, keyConflict) === 'retry' && existing) return existing;
+    throw error;
   });
   return { batch: safeBatch(batch), headers: rowHeaders(parsed), retry: false };
 }
@@ -177,6 +173,7 @@ export async function commitCallingImport(input: { auth: AuthenticatedUser; camp
       .addSelect('row.mappedDataEncrypted').setLock('pessimistic_write')
       .where('row.batch_id = :batchId', { batchId }).orderBy('row.rowNumber', 'ASC').getMany();
     candidateRows = rows.filter(row => [CallingImportRowStatus.VALID, CallingImportRowStatus.MATCHED, CallingImportRowStatus.FAILED].includes(row.status));
+    if (!candidateRows.length) throw new AppError(409, 'No valid rows are available to import; correct the required fields and preview again');
     const validated = validateMappedCallingRows(readRawRows(candidateRows), batch.columnMapping);
     const validCandidates = validated.filter(item => !item.errors.length && item.mobile);
     if (validCandidates.length !== candidateRows.length) throw new AppError(409, 'Import preview is stale or contains invalid rows; preview it again');
@@ -292,7 +289,27 @@ export async function getCallingImportBatch(auth: AuthenticatedUser, campaignId:
   await assertCampaignAccess(auth, campaignId, CALLING_PERMISSION.IMPORT);
   const batch = await AppDataSource.getRepository(CallingImportBatch).findOneBy({ id: batchId, campaignId });
   if (!batch) throw new AppError(404, 'Import batch not found');
-  const rows = await AppDataSource.getRepository(CallingImportRow).find({ where: { batchId }, order: { rowNumber: 'ASC' }, select: ['rowNumber', 'status', 'errors', 'customerId'] });
-  return { batch: safeBatch(batch), rows: rows.map(row => ({ rowNumber: row.rowNumber, status: row.status, errors: row.errors ?? [], existingCustomerId: row.customerId ?? null })) };
+  const rows = await AppDataSource.getRepository(CallingImportRow).find({ where: { batchId }, order: { rowNumber: 'ASC' }, select: ['rowNumber', 'status', 'errors', 'customerId', 'mappedDataEncrypted', 'payloadPurgedAt'] });
+  const payloadAvailable = rows.length > 0 && rows.every(row => !row.payloadPurgedAt);
+  const rawRows = payloadAvailable ? readRawRows(rows) : [];
+  const headers = rawRows[0]?.raw.headers ?? [];
+  const mappedRows = payloadAvailable && batch.columnMapping ? validateMappedCallingRows(rawRows, batch.columnMapping) : [];
+  const mappedByRow = new Map(mappedRows.map(item => [item.row.rowNumber, item]));
+  return {
+    batch: safeBatch(batch),
+    headers,
+    columnMapping: batch.columnMapping ?? null,
+    payloadAvailable,
+    rows: rows.map(row => {
+      const mapped = mappedByRow.get(row.rowNumber);
+      return {
+        rowNumber: row.rowNumber,
+        status: batch.status === CallingImportBatchStatus.UPLOADED ? 'UNVALIDATED' : row.status,
+        mapped: mapped?.mapped,
+        errors: mapped?.errors ?? row.errors ?? [],
+        existingCustomerId: row.customerId ?? null,
+      };
+    }),
+  };
 }
 

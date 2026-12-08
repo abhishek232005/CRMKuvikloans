@@ -6,6 +6,15 @@ export function hasCallingRole(auth: AuthenticatedUser, roleCode: string): boole
   return auth.roles.some(role => normalizeRoleCode(role) === roleCode);
 }
 
+/**
+ * Operational managers supervise Calling work for their own team.  Keep the
+ * persisted legacy spelling too: existing user-role data uses `oanager`.
+ */
+export function hasCallingOperationalManagerRole(auth: AuthenticatedUser): boolean {
+  return ['operation_manager', 'channel_operation_manager', 'channel_operation_oanager']
+    .some(role => hasCallingRole(auth, role));
+}
+
 export function hasCallingPermission(auth: AuthenticatedUser, permission: CallingPermission): boolean {
   if (isCallingOrganizationAdmin(auth)) return CALLING_ROLE_PERMISSIONS.master_admin.includes(permission);
   return auth.permissions.includes(permission);
@@ -17,7 +26,7 @@ export function isCallingOrganizationAdmin(auth: AuthenticatedUser): boolean {
 
 export function assertCallingPermission(auth: AuthenticatedUser, permission: CallingPermission): void {
   if (!hasCallingPermission(auth, permission)) throw new AppError(403, 'You do not have permission to perform this calling action');
-  if (!isCallingOrganizationAdmin(auth) && !hasCallingRole(auth, 'area_sales_manager') && !hasCallingRole(auth, 'sales_executive')) {
+  if (!isCallingOrganizationAdmin(auth) && !hasCallingRole(auth, 'area_sales_manager') && !hasCallingRole(auth, 'sales_executive') && !hasCallingOperationalManagerRole(auth)) {
     throw new AppError(403, 'This role is not authorized for calling workflows');
   }
 }

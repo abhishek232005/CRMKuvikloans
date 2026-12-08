@@ -33,11 +33,11 @@ export function scopeCustomers<T extends ObjectLiteral>(query: SelectQueryBuilde
 
 export function scopeLeads<T extends ObjectLiteral>(query: SelectQueryBuilder<T>, auth?: AuthenticatedUser) {
   if (isPankaj(auth)) {
-    scopePankajOwners(query, ['lead.assigned_to_id', 'customer.created_by_user_id', 'customer.assigned_rm_id'], auth!.id);
-    query.andWhere(`NOT EXISTS (SELECT 1 FROM users excludedDirector WHERE LOWER(excludedDirector.email) IN (:...pankajExcludedDirectors) AND excludedDirector.id IN (lead.assigned_to_id, customer.created_by_user_id, customer.assigned_rm_id))`, { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
+    scopePankajOwners(query, ['lead.created_by_user_id', 'lead.assigned_to_id', 'customer.created_by_user_id', 'customer.assigned_rm_id'], auth!.id);
+    query.andWhere(`NOT EXISTS (SELECT 1 FROM users excludedDirector WHERE LOWER(excludedDirector.email) IN (:...pankajExcludedDirectors) AND excludedDirector.id IN (lead.created_by_user_id, lead.assigned_to_id, customer.created_by_user_id, customer.assigned_rm_id))`, { pankajExcludedDirectors: ['vivekadmin@gmail.com', 'kunalreniwal@kuvikloans.com'] });
     return query;
   }
-  if (auth && !auth.permissions.includes('leads.view_all') && !auth.roles.some(role => ['super_admin', 'master_admin'].includes(role))) query.andWhere(`(lead.assigned_to_id = :viewerId OR customer.created_by_user_id = :viewerId OR customer.assigned_rm_id = :viewerId OR EXISTS (SELECT 1 FROM lead_shares leadShare WHERE leadShare.lead_id = lead.id AND leadShare.deleted_at IS NULL AND (leadShare.shared_by_id = :viewerId OR leadShare.shared_to_id = :viewerId)) OR EXISTS (SELECT 1 FROM users teamMember INNER JOIN teams team ON team.id = teamMember.team_id AND team.deleted_at IS NULL WHERE team.manager_user_id = :viewerId AND (teamMember.id = lead.assigned_to_id OR teamMember.id = customer.created_by_user_id OR teamMember.id = customer.assigned_rm_id)))`, { viewerId: auth.id });
+  if (auth && !auth.permissions.includes('leads.view_all') && !auth.roles.some(role => ['super_admin', 'master_admin'].includes(role))) query.andWhere(`(lead.created_by_user_id = :viewerId OR lead.assigned_to_id = :viewerId OR EXISTS (SELECT 1 FROM lead_shares leadShare WHERE leadShare.lead_id = lead.id AND leadShare.deleted_at IS NULL AND (leadShare.shared_by_id = :viewerId OR leadShare.shared_to_id = :viewerId)) OR EXISTS (SELECT 1 FROM users teamMember INNER JOIN teams team ON team.id = teamMember.team_id AND team.deleted_at IS NULL WHERE team.manager_user_id = :viewerId AND (teamMember.id = lead.created_by_user_id OR teamMember.id = lead.assigned_to_id)))`, { viewerId: auth.id });
   return query;
 }
 

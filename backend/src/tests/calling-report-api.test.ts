@@ -72,6 +72,31 @@ describe('Calling performance APIs', () => {
     expect(ctx.next).not.toHaveBeenCalled();
   }, 15000);
 
+  it('exports each customer call remark on a separate customer detail worksheet row', async () => {
+    const customerCalls = Array.from({ length: 10 }, (_, index) => ({
+      attemptId: `attempt-${index + 1}`, customerName: `Synthetic Customer ${index + 1}`, mobile: `90000000${String(index + 1).padStart(2, '0')}`,
+      campaignName: 'Synthetic Calling Campaign', campaignCode: 'DEMO-REMARKS', employeeName: 'Synthetic Employee',
+      callDateTime: new Date(`2026-11-${String(index + 1).padStart(2, '0')}T10:00:00Z`), connectionStatus: 'CONNECTED',
+      outcome: 'INTERESTED', callbackAt: null, remarks: `Synthetic remark ${index + 1}`,
+    }));
+    reportService.getCallingDashboardReport.mockResolvedValue({
+      campaigns: [], employees: [], customerCalls,
+      summary: { totalImportedCustomers: 10, totalAssignedCustomers: 10, totalCallsRecorded: 10, connectedCalls: 10, interestedCustomers: 10, notInterestedCustomers: 0, pendingCalls: 0, upcomingCallbacks: 0 },
+    });
+    const ctx = context();
+    await controller.exportPerformance(ctx.req, ctx.res, ctx.next);
+    const sent = (ctx.res.send as unknown as { mock: { calls: Array<[Buffer]> } }).mock.calls[0][0];
+    const ExcelJS = require('exceljs-hardened');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(sent);
+    const details = workbook.getWorksheet('Customer Call Details');
+    expect(details?.rowCount).toBe(11);
+    expect(details?.getCell(2, 1).value).toBe('Synthetic Customer 1');
+    expect(details?.getCell(2, 2).value).toBe('9000000001');
+    expect(Array.from({ length: 10 }, (_, index) => details?.getCell(index + 2, 10).value)).toEqual(customerCalls.map(row => row.remarks));
+    expect(ctx.next).not.toHaveBeenCalled();
+  }, 15000);
+
   it('rejects invalid Excel export filter values', async () => {
     const ctx = context();
     (ctx.req as Request & { query: Record<string, unknown> }).query = { from: '2026-02-31' };

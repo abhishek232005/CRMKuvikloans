@@ -1,6 +1,5 @@
 import type { RequestHandler } from 'express';
 import { z } from 'zod';
-import { AppError } from '../middleware/error-handler';
 import { commitCallingImport, getCallingImportBatch, listCallingImportBatches, previewCallingImport, uploadCallingFile } from '../services/calling-import.service';
 
 const uuid = z.string().uuid();
@@ -42,11 +41,3 @@ export const batchDetails: RequestHandler = async (req, res, next) => {
   try { res.json({ success: true, data: await getCallingImportBatch(req.auth!, uuid.parse(req.params.id), uuid.parse(req.params.batchId)) }); }
   catch (error) { next(error); }
 };
-
-export function mapCallingUploadError(error: unknown): Error {
-  const multerError = error as { code?: string };
-  if (multerError.code === 'LIMIT_FILE_SIZE') return new AppError(413, 'Import file exceeds the 5 MB size limit');
-  if (multerError.code === 'LIMIT_UNEXPECTED_FILE') return new AppError(400, 'Upload exactly one file using the file field');
-  return error instanceof Error ? error : new AppError(400, 'File upload failed');
-}
-

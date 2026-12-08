@@ -15,6 +15,7 @@ import { Disbursement } from '../entities/lifecycle.entities';
 import { DisbursementStatus } from '../constants/enums';
 import { nextBusinessId } from '../services/business-id.service';
 import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
+import { onlyCrmCustomers } from '../services/crm-customer-scope';
 import { AuditLog } from '../entities/work-finance.entities';
 
 const optionalUuid = z.preprocess(value => value === '' ? undefined : value, z.string().uuid().optional());
@@ -27,7 +28,7 @@ const sanctionInput = z.object({ sanctionAmount: z.coerce.number().positive(), i
 export const ensureApplicationAccess: RequestHandler = async (req, _res, next) => { try { if (!await requireAccessibleApplication(String(req.params.id), req.auth)) throw new AppError(403, 'You do not have access to this application'); next(); } catch (error) { next(error); } };
 
 export const referenceData: RequestHandler = async (req, res, next) => { try {
-  const customerQuery = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select(['customer.id', 'customer.businessId', 'customer.fullName', 'customer.mobile']).where('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE }); scopeCustomers(customerQuery, req.auth);
+  const customerQuery = onlyCrmCustomers(AppDataSource.getRepository(Customer).createQueryBuilder('customer').select(['customer.id', 'customer.businessId', 'customer.fullName', 'customer.mobile']).where('customer.lifecycle_status != :inactive', { inactive: CustomerLifecycleStatus.INACTIVE })); scopeCustomers(customerQuery, req.auth);
   const leadQuery = AppDataSource.getRepository(Lead).createQueryBuilder('lead').leftJoin('lead.customer', 'customer').select(['lead.id', 'lead.businessId', 'lead.customerId', 'lead.productId', 'lead.requiredAmount']); scopeLeads(leadQuery, req.auth);
   const [customers, leads, products, lenders, users] = await Promise.all([
     customerQuery.orderBy('customer.fullName', 'ASC').getMany(),
@@ -79,7 +80,25 @@ export const setDisbursementStatus: RequestHandler = async (req, res, next) => {
     const application = await manager.getRepository(LoanApplication).findOne({ where: { id: applicationId }, relations: ['customer'] });
     const item = await manager.getRepository(Disbursement).findOneBy({ id: String(req.params.disbursementId), applicationId });
     if (!application || !item) throw new AppError(404, 'Disbursement not found');
-    const oldStatus = item.status; item.status = status; const updated = await manager.getRepository(Disbursement).save(item);
+    const oldStatus = item.status;
+    item.status = status;
+    // A fully disbursed record must always have the business date used by the
+    // monthly and campaign amount reports. Preserve an explicitly recorded date.
+    if (status === DisbursementStatus.FULLY_DISBURSED && !item.disbursedAt) item.disbursedAt = new Date();
+    const updated = await manager.getRepository(Disbursement).save(item);
+    // Phase 8 owns terminal disbursement statuses. Without this synchronisation
+    // a valid fully-disbursed row remains attached to a non-terminal application
+    // and is rightly excluded by amount-performance anti-partial safeguards.
+    const applicationStatus = status === DisbursementStatus.FULLY_DISBURSED ? ApplicationStatus.FULLY_DISBURSED
+      : status === DisbursementStatus.PART_DISBURSED && application.status !== ApplicationStatus.FULLY_DISBURSED ? ApplicationStatus.PART_DISBURSED
+        : [DisbursementStatus.CANCELLED, DisbursementStatus.FAILED].includes(status) && [ApplicationStatus.FULLY_DISBURSED, ApplicationStatus.PART_DISBURSED, ApplicationStatus.DISBURSEMENT_PENDING].includes(application.status) ? ApplicationStatus.WITHDRAWN
+          : undefined;
+    if (applicationStatus && application.status !== applicationStatus) {
+      const previousApplicationStatus = application.status;
+      application.status = applicationStatus;
+      await manager.getRepository(LoanApplication).save(application);
+      await writeApplicationAudit(manager, userId, AuditAction.STATUS_CHANGE, application.id, { status: applicationStatus, source: 'disbursement', previousStatus: previousApplicationStatus });
+    }
     const audit = await manager.getRepository(AuditLog).save({ userId, action: AuditAction.STATUS_CHANGE, module: 'applications', entityType: 'Disbursement', entityId: item.id, oldValue: { status: oldStatus }, newValue: { status } });
     await queueWhatsAppEvent(manager, { module: 'Application', entityId: applicationId, action: 'Disbursement Status Changed', performedById: userId, customerName: application.customer?.fullName ?? '', audit, details: { 'Disbursement ID': item.businessId, 'Old Value → New Value': `${oldStatus} → ${status}` } });
     return updated;

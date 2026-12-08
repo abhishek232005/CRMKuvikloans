@@ -5,6 +5,7 @@ import { AuditAction } from '../constants/enums';
 import { CALLING_PERMISSION, type CallingPermission } from '../constants/calling-permissions';
 import {
   CallingAssignment,
+  CallingAttempt,
   CallingCampaign,
   CallingCampaignCustomer,
   CallingCampaignStatus,
@@ -84,26 +85,28 @@ export async function assignCallingCustomers(auth: AuthenticatedUser, input: {
       .getMany();
     if (rows.length !== ids.length) throw new AppError(404, 'One or more campaign customers were not found in this campaign');
 
-    const assignments: CallingAssignment[] = [];
-    for (const row of rows) {
-      if (row.workflowStatus === CallingWorkflowStatus.COMPLETED) throw new AppError(409, 'Completed campaign customers cannot be assigned');
-      if (await activeAssignment(manager, row.id)) throw new AppError(409, 'One or more campaign customers are already actively assigned; use reassignment');
-      const assignment = await manager.getRepository(CallingAssignment).save({
-        campaignCustomerId: row.id,
-        employeeId: input.employeeId,
-        assignedById: auth.id,
-        reason: input.reason?.trim() || null,
-      });
-      assignments.push(assignment);
-      await manager.getRepository(AuditLog).save({
-        userId: auth.id,
-        action: AuditAction.ASSIGN,
-        module: 'calling',
-        entityType: 'CallingAssignment',
-        entityId: assignment.id,
-        newValue: { campaignId: campaign.id, campaignCustomerId: row.id, employeeId: input.employeeId },
-      });
-    }
+    if (rows.some(row => row.workflowStatus === CallingWorkflowStatus.COMPLETED)) throw new AppError(409, 'Completed campaign customers cannot be assigned');
+    const activeAssignments = await manager.getRepository(CallingAssignment).createQueryBuilder('assignment')
+      .setLock('pessimistic_write')
+      .where('assignment.campaign_customer_id IN (:...ids) AND assignment.ended_at IS NULL', { ids })
+      .getMany();
+    if (activeAssignments.length) throw new AppError(409, 'One or more campaign customers are already actively assigned; use reassignment');
+
+    const assignments = await manager.getRepository(CallingAssignment).save(rows.map(row => manager.getRepository(CallingAssignment).create({
+      campaignCustomerId: row.id,
+      employeeId: input.employeeId,
+      assignedById: auth.id,
+      reason: input.reason?.trim() || null,
+    })), { chunk: 100 });
+    const auditEntries = assignments.map(assignment => manager.getRepository(AuditLog).create({
+      userId: auth.id,
+      action: AuditAction.ASSIGN,
+      module: 'calling',
+      entityType: 'CallingAssignment',
+      entityId: assignment.id,
+      newValue: { campaignId: campaign.id, campaignCustomerId: assignment.campaignCustomerId, employeeId: input.employeeId },
+    }));
+    await manager.getRepository(AuditLog).save(auditEntries, { chunk: 100 });
     return assignments.map(assignmentView);
   });
 }
@@ -187,19 +190,26 @@ export async function listMyCallingQueue(auth: AuthenticatedUser) {
             AND newer_completed.call_initiated_at > completed_attempt.call_initiated_at
         )
     )`)
-    .andWhere(`NOT EXISTS (
-      SELECT 1 FROM calling_attempts unfinished_attempt
-      WHERE unfinished_attempt.campaign_customer_id = campaignCustomer.id
-        AND unfinished_attempt.employee_id = assignment.employee_id
-        AND unfinished_attempt.result_saved_at IS NULL
-    )`)
     .orderBy('assignment.assignedAt', 'ASC')
     .take(500)
     .getMany();
+  const pendingAttempts = rows.length
+    ? await AppDataSource.getRepository(CallingAttempt).createQueryBuilder('attempt')
+      .where('attempt.assignment_id IN (:...assignmentIds)', { assignmentIds: rows.map(row => row.id) })
+      .andWhere('attempt.employee_id = :employeeId AND attempt.result_saved_at IS NULL', { employeeId: auth.id })
+      .orderBy('attempt.callInitiatedAt', 'ASC')
+      .getMany()
+    : [];
+  const pendingAttemptByAssignment = new Map<string, CallingAttempt>();
+  for (const attempt of pendingAttempts) if (!pendingAttemptByAssignment.has(attempt.assignmentId)) pendingAttemptByAssignment.set(attempt.assignmentId, attempt);
   return rows.map(assignment => ({
     assignmentId: assignment.id,
     campaignCustomerId: assignment.campaignCustomerId,
     assignedAt: assignment.assignedAt,
+    activeAttempt: pendingAttemptByAssignment.has(assignment.id) ? (() => {
+      const attempt = pendingAttemptByAssignment.get(assignment.id)!;
+      return { id: attempt.id, assignmentId: attempt.assignmentId, campaignCustomerId: attempt.campaignCustomerId, customerId: attempt.customerId, employeeId: attempt.employeeId, callInitiatedAt: attempt.callInitiatedAt };
+    })() : null,
     campaign: { id: assignment.campaignCustomer.campaign.id, code: assignment.campaignCustomer.campaign.code, name: assignment.campaignCustomer.campaign.name },
     customer: {
       id: assignment.campaignCustomer.customer.id,
@@ -213,7 +223,7 @@ export async function listMyCallingQueue(auth: AuthenticatedUser) {
   }));
 }
 
-export async function listCampaignCallingCustomers(auth: AuthenticatedUser, campaignId: string) {
+export async function listCampaignCallingCustomers(auth: AuthenticatedUser, campaignId: string, page: { offset?: number; limit?: number } = {}) {
   assertCallingPermission(auth, CALLING_PERMISSION.ASSIGN);
   const campaign = await assertCampaignAccess(auth, campaignId, CALLING_PERMISSION.ASSIGN);
   const teamIds = await authorizedTeamIds(auth, campaign);
@@ -222,7 +232,9 @@ export async function listCampaignCallingCustomers(auth: AuthenticatedUser, camp
     .leftJoinAndMapOne('row.activeAssignment', CallingAssignment, 'assignment', 'assignment.campaign_customer_id = row.id AND assignment.ended_at IS NULL')
     .select(['row.id', 'row.workflowStatus', 'row.campaignId', 'row.createdAt', 'customer.id', 'customer.fullName', 'customer.mobile', 'assignment.id', 'assignment.employeeId', 'assignment.assignedAt'])
     .where('row.campaign_id = :campaignId AND customer.deleted_at IS NULL', { campaignId })
-    .orderBy('row.createdAt', 'DESC').take(1000);
+    .orderBy('row.createdAt', 'DESC').addOrderBy('row.id', 'DESC')
+    // Bound each database response; callers can page through the full campaign.
+    .skip(page.offset ?? 0).take(page.limit ?? 1000);
   if (teamIds !== null) {
     if (!teamIds.length) return [];
     query.andWhere('(assignment.id IS NULL OR EXISTS (SELECT 1 FROM users scoped_user WHERE scoped_user.id = assignment.employee_id AND scoped_user.team_id IN (:...teamIds)))', { teamIds });

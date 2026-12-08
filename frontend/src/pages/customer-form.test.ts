@@ -62,6 +62,24 @@ describe('Customer intake form', () => {
     expect(validateCustomerForm(values, false)).not.toHaveProperty('onlineSourceOther');
   });
 
+  it('requires and persists Branch and DSA names through the existing source detail field', () => {
+    const branch = customerFormValues({ leadSourceType: 'Branch' });
+    expect(validateCustomerForm(branch, false)).toHaveProperty('branchName');
+    branch.branchName = 'Pune Central';
+    expect(validateCustomerForm(branch, false)).not.toHaveProperty('branchName');
+    expect(customerPayload(branch, false)).toMatchObject({ leadSourceType: 'Branch', channelName: 'Pune Central' });
+
+    const dsa = customerFormValues({ leadSourceType: 'DSA' });
+    expect(validateCustomerForm(dsa, false)).toHaveProperty('dsaName');
+    dsa.dsaName = 'North Star Finance';
+    expect(validateCustomerForm(dsa, false)).not.toHaveProperty('dsaName');
+    expect(customerPayload(dsa, false)).toMatchObject({ leadSourceType: 'DSA', channelName: 'North Star Finance' });
+  });
+
+  it('keeps an existing employee name when the active directory no longer lists it', () => {
+    expect(customerFormValues({ leadSourceType: 'Employed', employeeName: 'Deepanshi Reniwal' })).toMatchObject({ leadSourceType: 'Employed', employeeName: 'Deepanshi Reniwal' });
+  });
+
   it('maps professional-only financial fields without exposing removed fields', () => {
     const values = customerFormValues({ employmentType: 'Professional', professionalType: 'CA', registrationNumber: 'CA-12345', businessAddress: 'Office address', businessVintageMonths: 36, netReceipt: 125000, existingEmi: 25000, lifecycleStatus: 'REJECTED' });
     const payload = customerPayload(values, true);

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { QueryRunner } from 'typeorm';
 import { CALLING_PERMISSION, CALLING_ROLE_PERMISSIONS, normalizeRoleCode } from '../constants/calling-permissions';
 import { CallingSystemPermissions1795761000001 } from '../migrations/1795761000001-CallingSystemPermissions';
-import { assertCallingPermission, hasCallingRole } from '../services/calling-rbac';
+import { assertCallingPermission, hasCallingOperationalManagerRole, hasCallingRole } from '../services/calling-rbac';
 import { assertCallingDashboardAccess } from '../services/calling-dashboard-access';
 import { requireCallingDashboardAccess } from '../middleware/calling-auth.middleware';
 import { AppError } from '../middleware/error-handler';
@@ -14,6 +14,18 @@ describe('calling role and permission boundaries', () => {
   it('normalizes the deployed mixed-case ASM role key', () => {
     expect(normalizeRoleCode('Area_sales_manager')).toBe('area_sales_manager');
     expect(hasCallingRole(auth(['Area_sales_manager']), 'area_sales_manager')).toBe(true);
+  });
+
+  it('allows the deployed operational-manager role codes only for their granted Calling permissions', () => {
+    const jyoti = auth(['Operation_manager'], [CALLING_PERMISSION.CAMPAIGNS_VIEW, CALLING_PERMISSION.HISTORY_VIEW, CALLING_PERMISSION.CALLBACKS_MANAGE]);
+    const disha = auth(['Channel_operation_oanager'], [CALLING_PERMISSION.CAMPAIGNS_VIEW, CALLING_PERMISSION.HISTORY_VIEW, CALLING_PERMISSION.CALLBACKS_MANAGE]);
+    expect(hasCallingOperationalManagerRole(jyoti)).toBe(true);
+    expect(hasCallingOperationalManagerRole(disha)).toBe(true);
+    for (const user of [jyoti, disha]) {
+      expect(() => assertCallingPermission(user, CALLING_PERMISSION.CALLBACKS_MANAGE)).not.toThrow();
+      expect(() => assertCallingPermission(user, CALLING_PERMISSION.HISTORY_VIEW)).not.toThrow();
+      expect(() => assertCallingPermission(user, CALLING_PERMISSION.ASSIGN)).toThrow(AppError);
+    }
   });
 
   it('grants master_admin and super_admin identical full Calling permissions', () => {

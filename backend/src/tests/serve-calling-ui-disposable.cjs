@@ -2,6 +2,8 @@
 // and provides short-lived session tokens for synthetic fixture users only.
 const uiApiPort = Number(process.env.CALLING_UI_TEST_PORT || 5011);
 const uiOrigin = process.env.CALLING_UI_TEST_ORIGIN || 'http://localhost:5176';
+const uiApiHost = process.env.CALLING_UI_TEST_HOST || '127.0.0.1';
+if (!['127.0.0.1', '::1'].includes(uiApiHost)) throw new Error('Disposable Calling UI API must bind to IPv4 or IPv6 loopback only.');
 process.env.FRONTEND_URL = uiOrigin;
 require('./configure-disposable-clone.cjs');
 require('ts-node/register/transpile-only');
@@ -50,10 +52,16 @@ async function createSuperAdminBrowserFixtureIfNeeded() {
 async function start() {
   await AppDataSource.initialize();
   const [identity] = await AppDataSource.query('SELECT DATABASE() databaseName,CURRENT_USER() currentUser,@@hostname serverHostname,@@port serverPort,VERSION() mysqlVersion');
-  if (identity.databaseName !== 'kuvik_calling_disposable_test' || !String(identity.currentUser).startsWith('calling_test_runner@') || identity.serverHostname !== 'DESKTOP-IHFGONL' || Number(identity.serverPort) !== 3306 || !String(identity.mysqlVersion).startsWith('8.0.46')) {
+  if (identity.databaseName !== 'kuvik_calling_disposable_test' || AppDataSource.options.database !== 'kuvik_calling_disposable_test' || !String(identity.currentUser).startsWith('calling_test_runner@') || identity.serverHostname !== 'DESKTOP-IHFGONL' || Number(identity.serverPort) !== 3306 || !String(identity.mysqlVersion).startsWith('8.0.46')) {
     await AppDataSource.destroy();
     throw new Error('Refusing to start browser test server: disposable clone identity mismatch.');
   }
+  const grants = (await AppDataSource.query('SHOW GRANTS')).map(row => String(Object.values(row)[0]));
+  if (!grants.every(line => line.includes('USAGE ON *.*') || line.includes('`kuvik_calling_disposable_test`.*'))) {
+    await AppDataSource.destroy();
+    throw new Error('Refusing to start browser test server: test account has grants outside the disposable clone.');
+  }
+  console.log(`DISPOSABLE_DB_VERIFIED ${JSON.stringify({ database: identity.databaseName, account: identity.currentUser, host: identity.serverHostname, port: Number(identity.serverPort), mysql: identity.mysqlVersion })}`);
   await createSuperAdminBrowserFixtureIfNeeded();
 
   testApp.get('/__test/calling-session/:role', async (req, res) => {
@@ -73,8 +81,8 @@ async function start() {
   });
 
   testApp.use(app);
-  const server = testApp.listen(uiApiPort, '127.0.0.1', () => {
-    console.log(`Disposable Calling UI test API listening on 127.0.0.1:${uiApiPort}`);
+  const server = testApp.listen(uiApiPort, uiApiHost, () => {
+    console.log(`Disposable Calling UI test API listening on ${uiApiHost}:${uiApiPort}`);
   });
   const cleanupTemporaryUser = async () => {
     if (!temporarySuperAdminId || !AppDataSource.isInitialized) return;

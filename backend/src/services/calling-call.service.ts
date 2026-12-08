@@ -113,6 +113,10 @@ export async function startCallingAttempt(auth: AuthenticatedUser, input: { assi
       const progress = await manager.getRepository(CallingEmployeeProgress).createQueryBuilder('progress')
         .setLock('pessimistic_write').where('progress.campaign_id = :campaignId AND progress.employee_id = :employeeId', { campaignId: campaign.id, employeeId: auth.id }).getOne();
       if (progress?.pausedAt) throw new AppError(409, 'Resume calling before starting another call');
+      const pendingAttempt = await manager.getRepository(CallingAttempt).createQueryBuilder('attempt')
+        .where('attempt.assignment_id = :assignmentId AND attempt.employee_id = :employeeId AND attempt.result_saved_at IS NULL', { assignmentId: activeAssignment.id, employeeId: auth.id })
+        .orderBy('attempt.callInitiatedAt', 'ASC').getOne();
+      if (pendingAttempt) return { attempt: pendingAttempt, alreadyStarted: true };
       const newAttempt = await manager.getRepository(CallingAttempt).save({
         campaignCustomerId: lockedCustomer.id,
         assignmentId: activeAssignment.id,
@@ -129,11 +133,11 @@ export async function startCallingAttempt(auth: AuthenticatedUser, input: { assi
         entityId: newAttempt.id,
         newValue: { campaignId: campaign.id, campaignCustomerId: lockedCustomer.id, assignmentId: activeAssignment.id, employeeId: auth.id },
       });
-      return newAttempt;
+      return { attempt: newAttempt, alreadyStarted: false };
     });
-    const customer = await callingCustomerForCampaignCustomer(attempt.campaignCustomerId);
+    const customer = await callingCustomerForCampaignCustomer(attempt.attempt.campaignCustomerId);
     if (!customer) throw new AppError(500, 'Calling customer could not be loaded');
-    return { ...safeAttempt(attempt, customer), alreadyStarted: false };
+    return { ...safeAttempt(attempt.attempt, customer), alreadyStarted: attempt.alreadyStarted };
   } catch (error) {
     const dbError = error as { code?: string; driverError?: { code?: string } };
     if (dbError.code !== 'ER_DUP_ENTRY' && dbError.driverError?.code !== 'ER_DUP_ENTRY') throw error;

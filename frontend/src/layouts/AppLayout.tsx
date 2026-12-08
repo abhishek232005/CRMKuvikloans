@@ -10,14 +10,14 @@ export function getNavigation(can: (permission: string) => boolean, employee: bo
   if (employee) return [
     { to: '/dashboard', label: 'My Performance' },
     ...(can('customers.view') ? [{ to: '/customers', label: 'Customers' }] : []),
-    ...(['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage'].some(can) ? [{ to: '/calling', label: 'Calling' }] : []),
+    ...(['calling.campaigns.view', 'calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage', 'calling.history.view'].some(can) ? [{ to: '/calling', label: 'Calling' }] : []),
     ...(can('leads.view') ? [{ to: '/leads', label: 'Leads' }] : []),
   ];
   return [
     ...(can('reports.view') ? [{ to: '/dashboard', label: 'Dashboard' }] : []),
     ...(isAdmin ? [{ to: '/team-performance', label: 'Team Performance' }] : []),
     ...(can('customers.view') ? [{ to: '/customers', label: 'Customers' }] : []),
-    ...(['calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage'].some(can) ? [{ to: '/calling', label: 'Calling' }] : []),
+    ...(['calling.campaigns.view', 'calling.queue.view', 'calling.assign', 'calling.reports.view', 'calling.callbacks.manage', 'calling.history.view'].some(can) ? [{ to: '/calling', label: 'Calling' }] : []),
     ...(can('leads.view') ? [{ to: '/leads', label: 'Leads' }] : []),
     ...(can('eligibility.view') ? [{ to: '/eligibility', label: 'Eligibility' }] : []),
     ...(can('applications.view') ? [{ to: '/applications', label: 'Applications' }] : []),

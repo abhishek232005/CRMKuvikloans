@@ -5,7 +5,7 @@ import { Permission, Role, RolePermission, User, UserRole } from '../entities/ac
 import { legacyEmployeeEmail } from '../services/employee-email';
 
 const employees = [
-  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
+  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Deepanshi', 'Reniwal', 'deepanshireniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
 ] as const;
 const employeePermissions = ['customers.view', 'customers.create', 'customers.update', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view', 'applications.create', 'applications.update', 'documents.view', 'documents.upload'];
 

@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { app } from '../app';
 import { AppDataSource } from '../config/data-source';
 import { env } from '../config/env';
-import { ApplicationStatus, LeadStatus, RecordStatus } from '../constants/enums';
+import { ApplicationStatus, LeadStatus, ProductCategory, RecordStatus } from '../constants/enums';
 import { Permission, Role, RolePermission, User, UserRole } from '../entities/access.entities';
 import { Customer, Lead, LeadShare, LoanProduct } from '../entities/crm.entities';
 import { LoanApplication } from '../entities/lifecycle.entities';
@@ -22,6 +22,8 @@ const leadIds: string[] = [];
 const applicationIds: string[] = [];
 const enquiryCustomerIds: string[] = [];
 const enquiryLeadIds: string[] = [];
+const productIds: string[] = [];
+const rolePermissionIds: string[] = [];
 
 async function run() {
   requireTestDatabaseName(process.env.DB_NAME ?? '');
@@ -32,7 +34,10 @@ async function run() {
     const role = await AppDataSource.getRepository(Role).findOneByOrFail({ code: 'sales_executive' });
     const codes = ['customers.view', 'customers.create', 'leads.view', 'leads.create', 'leads.update', 'leads.share', 'applications.view'];
     const permissions = await AppDataSource.getRepository(Permission).findBy(codes.map(code => ({ code })));
-    for (const permission of permissions) await AppDataSource.getRepository(RolePermission).insert({ roleId: role.id, permissionId: permission.id }).catch(() => undefined);
+    for (const permission of permissions) {
+      const existing = await AppDataSource.getRepository(RolePermission).findOneBy({ roleId: role.id, permissionId: permission.id });
+      if (!existing) rolePermissionIds.push((await AppDataSource.getRepository(RolePermission).save({ roleId: role.id, permissionId: permission.id })).id);
+    }
     const userRepo = AppDataSource.getRepository(User);
     const employees = await Promise.all(['one', 'two'].map(async (label) => userRepo.save({ email: `${prefix}-${label}@test.local`, firstName: label, passwordHash: await bcrypt.hash('Initial-Password-123', 12), status: RecordStatus.ACTIVE })));
     userIds.push(...employees.map(user => user.id));
@@ -45,9 +50,27 @@ async function run() {
     const unrelatedEmployee = await userRepo.save({ email: `${prefix}-unrelated@test.local`, firstName: 'unrelated', lastName: 'employee', passwordHash: await bcrypt.hash('Initial-Password-123', 12), status: RecordStatus.ACTIVE });
     userIds.push(unrelatedEmployee.id);
     await AppDataSource.getRepository(UserRole).insert({ userId: unrelatedEmployee.id, roleId: role.id });
+    const scopedManagerRole = await AppDataSource.getRepository(Role).save({ code: `${prefix.toLowerCase()}-manager`, name: 'QA Scoped Manager', status: RecordStatus.ACTIVE });
+    roleIds.push(scopedManagerRole.id);
+    const scopedManager = await userRepo.save({ email: `${prefix}-manager@test.local`, firstName: 'scoped', lastName: 'manager', passwordHash: await bcrypt.hash('Initial-Password-123', 12), status: RecordStatus.ACTIVE });
+    userIds.push(scopedManager.id);
+    await AppDataSource.getRepository(UserRole).insert({ userId: scopedManager.id, roleId: scopedManagerRole.id });
+    await AppDataSource.getRepository(RolePermission).insert(permissions.filter(permission => ['customers.view', 'customers.create'].includes(permission.code)).map(permission => ({ roleId: scopedManagerRole.id, permissionId: permission.id })));
     const leadViewPermission = permissions.find(permission => permission.code === 'leads.view'); assert.ok(leadViewPermission);
     await AppDataSource.getRepository(RolePermission).insert({ roleId: leadViewerRole.id, permissionId: leadViewPermission.id });
-    const product = await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ status: RecordStatus.ACTIVE });
+    const productRepo = AppDataSource.getRepository(LoanProduct);
+    const requiredProducts: Array<[string, ProductCategory]> = [
+      ['Personal Loan', ProductCategory.RETAIL],
+      ['Business Loan', ProductCategory.BUSINESS],
+      ['Home Loan', ProductCategory.RETAIL],
+      ['Professional Loan', ProductCategory.RETAIL],
+    ];
+    for (const [index, [name, category]] of requiredProducts.entries()) {
+      if (await productRepo.findOneBy({ name, status: RecordStatus.ACTIVE })) continue;
+      const product = await productRepo.save({ code: `${prefix}-PRODUCT-${index}`, name, category, status: RecordStatus.ACTIVE });
+      productIds.push(product.id);
+    }
+    const product = await productRepo.findOneByOrFail({ name: 'Personal Loan', status: RecordStatus.ACTIVE });
     const customers = await AppDataSource.getRepository(Customer).save(employees.map((user, i) => ({ businessId: `${prefix}-C${i}`, fullName: `QA Ownership ${i}`, mobile: `8${Date.now().toString().slice(-9)}${i}`, createdByUserId: user.id })));
     customerIds.push(...customers.map(customer => customer.id));
     const leads = await AppDataSource.getRepository(Lead).save(customers.map((customer, i) => ({ businessId: `${prefix}-L${i}`, customerId: customer.id, createdByUserId: employees[i].id, assignedToId: employees[i].id, productId: product.id, requiredAmount: '10000.00', status: LeadStatus.NEW })));
@@ -99,9 +122,11 @@ async function run() {
     assert.equal(sharedFollowUp.status, 200);
     const sharedFollowUpAfterRefresh = await employeeRequest(leadViewer, `/leads/${leadIds[0]}`, 'GET');
     assert.equal(sharedFollowUpAfterRefresh.status, 200);
-    const refreshedLead = (await sharedFollowUpAfterRefresh.json() as { data: Lead & { customer: Customer } }).data;
-    assert.equal(refreshedLead.customer.followUpType, 'Documents');
-    assert.equal(refreshedLead.customer.currentStatus, 'Documents Pending');
+    const refreshedLead = (await sharedFollowUpAfterRefresh.json() as { data: Lead & { customer: Customer; currentStatus?: string | null } }).data;
+    const refreshedEnquiry = refreshedLead.snapshot?.enquiry as { followUpType?: string } | undefined;
+    assert.equal(refreshedEnquiry?.followUpType, 'Documents');
+    assert.equal(refreshedLead.currentStatus, 'Documents Pending');
+    assert.equal(refreshedLead.customer.followUpType ?? null, null, 'shared lead follow-up remains independent and does not overwrite the shared Customer profile');
     assert.equal((await employeeRequest(employees[0], `/leads/${leadIds[0]}/shares/${viewerShareId}`, 'DELETE')).status, 200);
     const revokedShareStatus = await employeeRequest(employees[0], `/leads/${leadIds[0]}/shares`, 'GET'); assert.equal(revokedShareStatus.status, 200);
     assert.ok(((await revokedShareStatus.json() as { data: Array<{ id: string; revokedAt?: string | null }> }).data).find(share => share.id === viewerShareId)?.revokedAt);
@@ -146,11 +171,20 @@ async function run() {
     const employeePasswordReset = await fetch(`${base}/auth/reset-password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: employeeResetToken, password: 'Employee-Verified-Password-789' }) });
     assert.equal(employeePasswordReset.status, 403);
 
-    const masterRole = await AppDataSource.getRepository(Role).findOneBy({ code: 'master_admin' }) ?? await AppDataSource.getRepository(Role).save({ code: 'master_admin', name: 'Master Admin', status: RecordStatus.ACTIVE });
+    const masterRoleRepo = AppDataSource.getRepository(Role);
+    const masterRole = await masterRoleRepo.findOneByOrFail({ code: 'super_admin' });
+    for (const permission of await AppDataSource.getRepository(Permission).find()) {
+      if (!await AppDataSource.getRepository(RolePermission).existsBy({ roleId: masterRole.id, permissionId: permission.id }))
+        rolePermissionIds.push((await AppDataSource.getRepository(RolePermission).save({ roleId: masterRole.id, permissionId: permission.id })).id);
+    }
     const masterPassword = 'Master-Initial-Password-123';
     const master = await userRepo.save({ email: `${prefix}-master@test.local`, firstName: 'Master', passwordHash: await bcrypt.hash(masterPassword, 12), status: RecordStatus.ACTIVE });
     userIds.push(master.id);
     await AppDataSource.getRepository(UserRole).insert({ userId: master.id, roleId: masterRole.id });
+    const adminPassword = 'Test-Password-Only-For-Tests';
+    const admin = await userRepo.save({ email: `${prefix}-admin@test.local`, firstName: 'QA Admin', passwordHash: await bcrypt.hash(adminPassword, 12), status: RecordStatus.ACTIVE });
+    userIds.push(admin.id);
+    await AppDataSource.getRepository(UserRole).insert({ userId: admin.id, roleId: masterRole.id });
     const masterLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: master.email, password: masterPassword }) });
     assert.equal(masterLogin.status, 200);
     const masterToken = (await masterLogin.json() as { data: { accessToken: string } }).data.accessToken;
@@ -166,7 +200,7 @@ async function run() {
     assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: master.email, password: masterPassword }) })).status, 401);
     assert.equal((await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: masterNewEmail, password: masterNewPassword }) })).status, 200);
 
-    const adminLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@test.local', password: 'Test-Password-Only-For-Tests' }) });
+    const adminLogin = await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: admin.email, password: adminPassword }) });
     assert.equal(adminLogin.status, 200);
     const adminBody = await adminLogin.json() as { data: { accessToken: string } };
     const adminRequest = (path: string, method: string, body?: Record<string, unknown>) => fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${adminBody.data.accessToken}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -179,7 +213,7 @@ async function run() {
     assert.equal((await adminRequest(`/leads/${leadIds[1]}/shares/${adminShareId}`, 'DELETE')).status, 403);
     assert.equal((await employeeRequest(employees[1], `/leads/${leadIds[1]}/shares/${adminShareId}`, 'DELETE')).status, 200);
     assert.equal((await employeeRequest(employees[0], `/leads/${leadIds[1]}`, 'GET')).status, 403);
-    const adminVerifyPassword = await adminRequest('/auth/verify-password', 'POST', { email: 'admin@test.local', currentPassword: 'Test-Password-Only-For-Tests' });
+    const adminVerifyPassword = await adminRequest('/auth/verify-password', 'POST', { email: admin.email, currentPassword: adminPassword });
     assert.equal(adminVerifyPassword.status, 200);
     const wrongEmployeePassword = await adminRequest('/users/verify-password', 'POST', { email: employees[0].email, currentPassword: 'Wrong-Password-123' });
     assert.equal(wrongEmployeePassword.status, 400);
@@ -247,7 +281,7 @@ async function run() {
     assert.equal(forbiddenCreate.status, 403, 'lead-only employee cannot create a customer enquiry');
     assert.equal((await employeeRequest(leadViewer, `/customers/check-enquiry?mobile=${enquiryMobile}&productKey=Personal%20Loan`, 'GET')).status, 403, 'duplicate-check endpoint uses the customer create permission');
     const firstEnquiryResponse = await employeeRequest(employees[0], '/customers', 'POST', enquiry('Personal Loan'));
-    assert.equal(firstEnquiryResponse.status, 201);
+    assert.equal(firstEnquiryResponse.status, 201, await firstEnquiryResponse.clone().text());
     const firstEnquiry = (await firstEnquiryResponse.json() as { data: Customer & { leadId: string; reusedCustomer: boolean } }).data;
     assert.equal(firstEnquiry.reusedCustomer, false);
     enquiryCustomerIds.push(firstEnquiry.id);
@@ -259,6 +293,47 @@ async function run() {
     assert.equal(secondEnquiry.reusedCustomer, true);
     assert.notEqual(secondEnquiry.leadId, firstEnquiry.leadId);
     enquiryLeadIds.push(secondEnquiry.leadId);
+    const crossEmployeeIdentity = await employeeRequest(employees[1], `/customers/find-identity?mobile=${enquiryMobile}&email=${encodeURIComponent(`${prefix.toLowerCase()}-multi@test.local`)}`, 'GET');
+    assert.equal(crossEmployeeIdentity.status, 200, 'customer.create employees can search exact matching customer identities across employee ownership');
+    const crossEmployeeIdentityBody = (await crossEmployeeIdentity.json() as { data: { customer: { id: string; businessId: string } | null } }).data;
+    assert.equal(crossEmployeeIdentityBody.customer?.id, firstEnquiry.id);
+    assert.equal((await employeeRequest(leadViewer, `/customers/find-identity?mobile=${enquiryMobile}`, 'GET')).status, 403, 'identity lookup requires customer creation permission');
+    const scopedManagerIdentity = await employeeRequest(scopedManager, `/customers/find-identity?mobile=${enquiryMobile}`, 'GET');
+    assert.equal(scopedManagerIdentity.status, 200);
+    assert.equal((await scopedManagerIdentity.json() as { data: { customer: Customer | null } }).data.customer, null, 'managers still only search customer records in their authorized scope');
+    const scopedManagerCreate = await employeeRequest(scopedManager, '/customers', 'POST', enquiry('Credit Card'));
+    assert.equal(scopedManagerCreate.status, 403, 'customer identity reuse cannot bypass manager ownership restrictions');
+    const crossEmployeeEnquiryResponse = await employeeRequest(employees[1], '/customers', 'POST', enquiry('Professional Loan'));
+    assert.equal(crossEmployeeEnquiryResponse.status, 201, 'another employee can create a different product enquiry against the matched customer');
+    const crossEmployeeEnquiry = (await crossEmployeeEnquiryResponse.json() as { data: Customer & { leadId: string; reusedCustomer: boolean } }).data;
+    enquiryLeadIds.push(crossEmployeeEnquiry.leadId);
+    assert.equal(crossEmployeeEnquiry.id, firstEnquiry.id, 'cross-employee reuse preserves the original Customer ID');
+    assert.equal(crossEmployeeEnquiry.reusedCustomer, true);
+    assert.notEqual(crossEmployeeEnquiry.leadId, firstEnquiry.leadId, 'cross-employee product enquiry gets a separate Lead ID');
+    const duplicateCrossEmployeeEnquiry = await employeeRequest(employees[0], '/customers', 'POST', enquiry('Professional Loan'));
+    assert.equal(duplicateCrossEmployeeEnquiry.status, 409, 'identity-level duplicate validation also prevents another employee repeating the same product enquiry');
+    const crossEmployeeLead = await AppDataSource.getRepository(Lead).findOneByOrFail({ id: crossEmployeeEnquiry.leadId });
+    assert.equal(crossEmployeeLead.createdByUserId, employees[1].id, 'new cross-employee enquiry retains its actual creator');
+    assert.equal(crossEmployeeLead.assignedToId, employees[1].id, 'new cross-employee enquiry defaults to the creating employee as assignee');
+    assert.equal((await AppDataSource.getRepository(Customer).findBy({ mobile: enquiryMobile })).length, 1, 'cross-employee reuse does not create another customer profile');
+    const divyaLeadListResponse = await employeeRequest(employees[1], '/leads?limit=100', 'GET');
+    const divyaLeadList = (await divyaLeadListResponse.json() as { data: Lead[] }).data;
+    assert.ok(divyaLeadList.some(lead => lead.id === crossEmployeeEnquiry.leadId), 'the new Lead appears in its creator and assignee portal');
+    assert.ok(!divyaLeadList.some(lead => lead.id === firstEnquiry.leadId), 'another employee does not see the original employee Lead as their own');
+    const fardeenLeadListResponse = await employeeRequest(employees[0], '/leads?limit=100', 'GET');
+    const fardeenLeadList = (await fardeenLeadListResponse.json() as { data: Lead[] }).data;
+    assert.ok(!fardeenLeadList.some(lead => lead.id === crossEmployeeEnquiry.leadId), 'customer creator does not inherit ownership of a different employee Lead');
+    const divyaCustomerListResponse = await employeeRequest(employees[1], `/customers?search=${enquiryMobile}&limit=100`, 'GET');
+    assert.equal(divyaCustomerListResponse.status, 200);
+    const divyaCustomerList = (await divyaCustomerListResponse.json() as { data: Array<Customer & { enquiries?: Array<{ id: string }> }>; pagination: { total: number } });
+    assert.equal(divyaCustomerList.pagination.total, 1, 'the customer appears once in the creator employee customer list through the authorized Lead');
+    assert.equal(divyaCustomerList.data[0].id, firstEnquiry.id);
+    assert.deepEqual(divyaCustomerList.data[0].enquiries?.map(item => item.id), [crossEmployeeEnquiry.leadId], 'the row only exposes Leads permitted by the employee ownership scope');
+    const divyaCustomerView = await employeeRequest(employees[1], `/customers/${firstEnquiry.id}`, 'GET');
+    assert.equal(divyaCustomerView.status, 200, 'authorized Lead ownership permits the matching Customer View');
+    const divyaCustomerDetail = (await divyaCustomerView.json() as { data: { customer: Customer; leads: Lead[] } }).data;
+    assert.equal(divyaCustomerDetail.customer.createdByUserId, employees[0].id, 'customer detail preserves the original Customer creator');
+    assert.deepEqual(divyaCustomerDetail.leads.map(lead => lead.id), [crossEmployeeEnquiry.leadId], 'customer view scopes product leads independently by their ownership');
     const concurrentSameProduct = await Promise.all([
       employeeRequest(employees[0], '/customers', 'POST', enquiry('Home Loan')),
       employeeRequest(employees[0], '/customers', 'POST', enquiry('Home Loan')),
@@ -272,8 +347,8 @@ async function run() {
     assert.equal(reusedCustomer.createdByUserId, employees[0].id, 'reuse must preserve original customer creator');
     assert.equal(reusedCustomer.intakeLeadId, firstEnquiry.leadId, 'reuse must preserve original intake lead pointer');
     const linkedLeads = await AppDataSource.getRepository(Lead).findBy({ customerId: firstEnquiry.id });
-    assert.equal(linkedLeads.length, 3);
-    assert.deepEqual(new Set(linkedLeads.map(lead => lead.productId)), new Set([personalLoan.id, businessLoan.id, (await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Home Loan', status: RecordStatus.ACTIVE })).id]));
+    assert.equal(linkedLeads.length, 4);
+    assert.deepEqual(new Set(linkedLeads.map(lead => lead.productId)), new Set([personalLoan.id, businessLoan.id, (await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Home Loan', status: RecordStatus.ACTIVE })).id, (await AppDataSource.getRepository(LoanProduct).findOneByOrFail({ name: 'Professional Loan', status: RecordStatus.ACTIVE })).id]));
     const refreshedCustomersResponse = await employeeRequest(employees[0], '/customers?limit=100', 'GET');
     assert.equal(refreshedCustomersResponse.status, 200);
     const refreshedCustomers = (await refreshedCustomersResponse.json() as { data: Array<Customer & { latestEnquiry?: { id: string }; enquiries?: Array<{ id: string }> }> }).data;
@@ -335,6 +410,7 @@ async function run() {
     if (leadIds.length) await AppDataSource.getRepository(LeadShare).delete(leadIds.map(leadId => ({ leadId })));
     if (leadIds.length || enquiryLeadIds.length) await AppDataSource.getRepository(Lead).delete([...leadIds, ...enquiryLeadIds]);
     if (customerIds.length || enquiryCustomerIds.length) await AppDataSource.getRepository(Customer).delete([...customerIds, ...enquiryCustomerIds]);
+    if (productIds.length) await AppDataSource.getRepository(LoanProduct).delete(productIds);
     if (userIds.length) {
       await AppDataSource.getRepository(PasswordResetToken).delete(userIds.map(userId => ({ userId })));
       await AppDataSource.getRepository(AuditLog).delete({ entityId: In([...customerIds, ...leadIds, ...applicationIds, ...enquiryCustomerIds, ...enquiryLeadIds]) });
@@ -349,6 +425,7 @@ async function run() {
       await AppDataSource.getRepository(UserRole).delete(roleIds.map(roleId => ({ roleId })));
       await AppDataSource.getRepository(Role).delete(roleIds);
     }
+    if (rolePermissionIds.length) await AppDataSource.getRepository(RolePermission).delete(rolePermissionIds);
     await AppDataSource.destroy();
   }
 }

@@ -12,6 +12,12 @@ describe('Customer employment validation', () => {
     expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Connected', employeeName: undefined, channelName: undefined }).success).toBe(false);
     expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Online', employeeName: undefined }).success).toBe(false);
     expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Online', employeeName: undefined, onlineSourceName: 'Google' }).success).toBe(true);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Branch', employeeName: undefined, channelName: 'Pune Central' }).success).toBe(true);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'Branch', employeeName: undefined, channelName: '  ' }).success).toBe(false);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'DSA', employeeName: undefined, channelName: 'North Star Finance' }).success).toBe(true);
+    expect(customerCreateInput.safeParse({ ...valid, leadSourceType: 'DSA', employeeName: undefined }).success).toBe(false);
+    expect(customerUpdateInput.safeParse({ leadSourceType: 'Branch', channelName: 'Pune Central' }).success).toBe(true);
+    expect(customerUpdateInput.safeParse({ leadSourceType: 'DSA', channelName: '' }).success).toBe(false);
   });
 
   it('validates workflow status against the selected follow-up type on create and update', () => {
@@ -21,7 +27,7 @@ describe('Customer employment validation', () => {
     expect(customerUpdateInput.safeParse({ followUpType: 'Documents', currentStatus: 'Login Pending' }).success).toBe(false);
     expect(customerUpdateInput.safeParse({ followUpType: 'Documents' }).success).toBe(false);
     for (const currentStatus of ['Part Disbursement', 'Fully Disbursement']) {
-      expect(customerCreateInput.safeParse({ fullName: 'Customer Test', mobile: '9876543210', employmentType: 'Salary', leadSourceType: 'Connected', channelName: 'Referral', preferredLoanType: 'Personal Loan', requestedLoanAmount: 1000, followUpType: 'Disbursement', currentStatus }).success).toBe(true);
+      expect(customerCreateInput.safeParse({ fullName: 'Customer Test', mobile: '9876543210', employmentType: 'Salary', leadSourceType: 'Connected', channelName: 'Referral', preferredLoanType: 'Personal Loan', requestedLoanAmount: 1000, followUpType: 'Disbursement', currentStatus }).success).toBe(currentStatus !== 'Fully Disbursement');
       expect(customerUpdateInput.safeParse({ followUpType: 'Disbursement', currentStatus }).success).toBe(true);
     }
     expect(customerCreateInput.safeParse({ fullName: 'Customer Test', mobile: '9876543210', employmentType: 'Salary', leadSourceType: 'Connected', channelName: 'Referral', preferredLoanType: 'Personal Loan', requestedLoanAmount: 1000, followUpType: 'Sanction', currentStatus: 'Sanction Accepted' }).success).toBe(false);

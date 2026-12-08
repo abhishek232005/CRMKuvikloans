@@ -6,12 +6,18 @@ import type { AuthenticatedUser } from './auth.service';
 import { assertCampaignAccess, authorizedTeamIds, listVisibleCampaignIds } from './calling-access.service';
 import { AppError } from '../middleware/error-handler';
 import { assertCallingDashboardAccess } from './calling-dashboard-access';
+import { decryptField } from '../utils/field-crypto';
 
 export type CallingDashboardFilters = { campaignId?: string; employeeId?: string; from?: string; to?: string };
 export type CallingDashboardEmployeeRow = {
   campaignId: string; campaignCode: string; campaignName: string; employeeId: string; employeeName: string;
   assignedCustomers: number; callsCompleted: number; connectedCalls: number; interestedCustomers: number;
   notInterestedCustomers: number; pendingCalls: number; callbackCount: number; completionPercent: number;
+};
+export type CallingCustomerCallRow = {
+  attemptId: string; campaignCustomerId: string; assignmentId: string; campaignId: string; campaignCode: string; campaignName: string;
+  customerId: string; customerName: string; mobile: string; employeeId: string; employeeName: string; callDateTime: Date | string;
+  connectionStatus: string | null; outcome: string | null; callbackAt: Date | string | null; remarks: string | null;
 };
 export type CallingDashboardReport = {
   campaigns: Array<{ id: string; code: string; name: string }>;
@@ -21,10 +27,11 @@ export type CallingDashboardReport = {
     pendingCalls: number; upcomingCallbacks: number;
   };
   employees: CallingDashboardEmployeeRow[];
+  customerCalls: CallingCustomerCallRow[];
 };
 
 function emptyReport(): CallingDashboardReport {
-  return { summary: { totalImportedCustomers: 0, totalAssignedCustomers: 0, totalCallsRecorded: 0, connectedCalls: 0, interestedCustomers: 0, notInterestedCustomers: 0, pendingCalls: 0, upcomingCallbacks: 0 }, employees: [], campaigns: [] };
+  return { summary: { totalImportedCustomers: 0, totalAssignedCustomers: 0, totalCallsRecorded: 0, connectedCalls: 0, interestedCustomers: 0, notInterestedCustomers: 0, pendingCalls: 0, upcomingCallbacks: 0 }, employees: [], customerCalls: [], campaigns: [] };
 }
 
 function toCount(value: unknown) { return Number(value) || 0; }
@@ -50,9 +57,11 @@ export async function getCallingDashboardReport(auth: AuthenticatedUser, filters
   const campaignIds: string[] = [];
   const scopeTerms: string[] = [];
   const scopeParameters: unknown[] = [];
+  const teamByCampaign = new Map<string, string[] | null>();
   for (const campaign of campaigns) {
     if (!organizationWide) await assertCampaignAccess(auth, campaign.id, CALLING_PERMISSION.REPORTS_VIEW);
     const teamIds = organizationWide ? null : await authorizedTeamIds(auth, campaign);
+    teamByCampaign.set(campaign.id, teamIds);
     campaignIds.push(campaign.id);
     if (teamIds === null) {
       scopeTerms.push('(cc.campaign_id = ?)');
@@ -96,6 +105,52 @@ export async function getCallingDashboardReport(auth: AuthenticatedUser, filters
     [...attemptDateParams, ...scopeParameters, ...employeeParams],
   ) as Array<Record<string, unknown>>;
 
+  const callDetailTerms: string[] = [];
+  const callDetailScopeParameters: unknown[] = [];
+  for (const campaign of campaigns) {
+    const teamIds = teamByCampaign.get(campaign.id);
+    if (teamIds === null) {
+      callDetailTerms.push('(cc.campaign_id = ?)');
+      callDetailScopeParameters.push(campaign.id);
+    } else if (teamIds?.length) {
+      callDetailTerms.push(`(cc.campaign_id = ? AND u.team_id IN (${teamIds.map(() => '?').join(',')}))`);
+      callDetailScopeParameters.push(campaign.id, ...teamIds);
+    }
+  }
+  const customerCallRows = callDetailTerms.length ? await AppDataSource.query(
+    `SELECT a.id AS attemptId, a.campaign_customer_id AS campaignCustomerId, a.assignment_id AS assignmentId,
+       c.id AS campaignId, c.code AS campaignCode, c.name AS campaignName,
+       customer.id AS customerId, customer.full_name AS customerName, customer.mobile AS mobile,
+       u.id AS employeeId, CONCAT(u.first_name, ' ', COALESCE(u.last_name, '')) AS employeeName,
+       a.call_initiated_at AS callDateTime, a.connection_result AS connectionStatus,
+       a.interest_status AS outcome, a.callback_at AS callbackAt, a.remarks_encrypted AS remarksEncrypted
+     FROM calling_attempts a
+     JOIN calling_campaign_customers cc ON cc.id = a.campaign_customer_id
+     JOIN calling_assignments historical_ass ON historical_ass.id = a.assignment_id
+       AND historical_ass.campaign_customer_id = cc.id AND historical_ass.employee_id = a.employee_id
+     JOIN calling_campaigns c ON c.id = cc.campaign_id AND c.deleted_at IS NULL
+     JOIN customers customer ON customer.id = a.customer_id AND customer.deleted_at IS NULL
+     JOIN users u ON u.id = a.employee_id
+     WHERE a.result_saved_at IS NOT NULL AND (${callDetailTerms.join(' OR ')})${employeeFilter}${attemptDateJoin}
+     ORDER BY a.call_initiated_at DESC, customer.full_name, c.name`,
+    [...callDetailScopeParameters, ...employeeParams, ...attemptDateParams],
+  ) as Array<Record<string, unknown>> : [];
+  const customerCalls: CallingCustomerCallRow[] = customerCallRows.map(row => {
+    let remarks: string | null = null;
+    if (row.remarksEncrypted) {
+      try { remarks = decryptField(String(row.remarksEncrypted)); }
+      catch { throw new AppError(500, 'Calling report remarks could not be decrypted'); }
+    }
+    return {
+      attemptId: String(row.attemptId), campaignCustomerId: String(row.campaignCustomerId), assignmentId: String(row.assignmentId),
+      campaignId: String(row.campaignId), campaignCode: String(row.campaignCode), campaignName: String(row.campaignName),
+      customerId: String(row.customerId), customerName: String(row.customerName), mobile: String(row.mobile),
+      employeeId: String(row.employeeId), employeeName: String(row.employeeName).trim(), callDateTime: row.callDateTime as Date | string,
+      connectionStatus: row.connectionStatus == null ? null : String(row.connectionStatus),
+      outcome: row.outcome == null ? null : String(row.outcome), callbackAt: row.callbackAt as Date | string | null, remarks,
+    };
+  });
+
   const importedRows = await AppDataSource.getRepository(CallingCampaignCustomer)
     .createQueryBuilder('cc').select('cc.campaignId', 'campaignId').addSelect('COUNT(DISTINCT cc.id)', 'total')
     .where('cc.campaignId IN (:...campaignIds)', { campaignIds }).groupBy('cc.campaignId').getRawMany<{ campaignId: string; total: string }>();
@@ -126,5 +181,5 @@ export async function getCallingDashboardReport(auth: AuthenticatedUser, filters
     pendingCalls: total.pendingCalls + row.pendingCalls,
     upcomingCallbacks: total.upcomingCallbacks + row.callbackCount,
   }), { ...emptyReport().summary, totalImportedCustomers });
-  return { summary, employees, campaigns: campaigns.map(({ id, code, name }) => ({ id, code, name })) };
+  return { summary, employees, customerCalls, campaigns: campaigns.map(({ id, code, name }) => ({ id, code, name })) };
 }

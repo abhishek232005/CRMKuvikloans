@@ -9,10 +9,16 @@ type EmployeePerformance = {
   assignedCustomers: number; callsCompleted: number; connectedCalls: number; interestedCustomers: number;
   notInterestedCustomers: number; pendingCalls: number; callbackCount: number; completionPercent: number;
 };
+type CustomerCall = {
+  attemptId: string; customerName: string; mobile: string; campaignName: string; campaignCode: string;
+  employeeName: string; callDateTime: string; connectionStatus: string | null; outcome: string | null;
+  callbackAt: string | null; remarks: string | null;
+};
 type Report = {
   campaigns: Array<{ id: string; code: string; name: string }>;
   summary: { totalImportedCustomers: number; totalAssignedCustomers: number; totalCallsRecorded: number; connectedCalls: number; interestedCustomers: number; notInterestedCustomers: number; pendingCalls: number; upcomingCallbacks: number };
   employees: EmployeePerformance[];
+  customerCalls: CustomerCall[];
 };
 type ChartMetric = 'callsCompleted' | 'connectedCalls' | 'interestedCustomers' | 'completionPercent';
 
@@ -122,6 +128,10 @@ export function TeamCallingPerformance() {
             <div className="mt-5 space-y-3">{chartRows.map((employee, index) => <button key={employee.employeeId} onClick={() => setEmployeeId(employee.employeeId)} className="group block w-full rounded-lg p-1 text-left hover:bg-slate-50"><div className="mb-1 flex justify-between gap-3 text-xs"><span className="truncate font-medium text-slate-700">{index + 1}. {employee.employeeName}</span><span className="font-semibold text-slate-900">{chartMetric === 'completionPercent' ? `${employee[chartMetric]}%` : number.format(employee[chartMetric])}</span></div><div className="h-2.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-teal-400 transition-all duration-500 group-hover:brightness-95" style={{ width: `${employee[chartMetric] / maxChartValue * 100}%` }}/></div></button>)}{!chartRows.length && <p className="py-6 text-sm text-slate-500">No performance data for this selection.</p>}</div>
           </article>
         </div>
+        <article className="rounded-xl border border-slate-200 p-4 sm:p-5">
+          <div className="mb-3"><h3 className="font-semibold text-slate-900">Customer call details &amp; previous remarks</h3><p className="mt-1 text-xs text-slate-500">Each saved call is shown separately, including earlier calls for the same customer.</p></div>
+          <div className="overflow-x-auto rounded-lg border border-slate-100"><table className="w-full min-w-[1250px] text-left text-sm"><thead className="bg-slate-50"><tr className="text-xs uppercase tracking-wide text-slate-500"><th className="p-3">Customer</th><th className="p-3">Mobile</th><th className="p-3">Campaign</th><th className="p-3">Call date / time</th><th className="p-3">Employee</th><th className="p-3">Connection</th><th className="p-3">Outcome</th><th className="p-3">Callback</th><th className="p-3">Previous remarks</th></tr></thead><tbody>{(report.data?.customerCalls ?? []).map(row => <tr className="border-t border-slate-100 align-top" key={row.attemptId}><td className="p-3 font-medium text-slate-800">{row.customerName}</td><td className="p-3 whitespace-nowrap">{row.mobile}</td><td className="p-3">{row.campaignName} <span className="text-xs text-slate-500">({row.campaignCode})</span></td><td className="p-3 whitespace-nowrap">{new Date(row.callDateTime).toLocaleString()}</td><td className="p-3">{row.employeeName}</td><td className="p-3">{row.connectionStatus ?? '—'}</td><td className="p-3">{row.outcome ?? '—'}</td><td className="p-3 whitespace-nowrap">{row.callbackAt ? new Date(row.callbackAt).toLocaleString() : '—'}</td><td className="p-3 min-w-64 whitespace-pre-wrap">{row.remarks || '—'}</td></tr>)}</tbody></table>{!report.isLoading && !report.data?.customerCalls?.length && <p className="p-5 text-center text-sm text-slate-500">No saved call remarks match these filters.</p>}</div>
+        </article>
         <p className="text-xs text-slate-500">Customer assignment totals show the current authorized campaign scope. Call outcomes and callbacks are filtered by the selected call date range.</p>
       </>}
     </div>

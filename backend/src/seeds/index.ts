@@ -13,7 +13,7 @@ import { legacyEmployeeEmail } from '../services/employee-email';
 const roles = ['super_admin', 'business_head', 'sales_manager', 'sales_executive', 'credit_operations', 'legal_technical', 'accounts', 'channel_partner'];
 const permissions = ['users.view', 'users.manage', 'roles.view', 'roles.manage', 'customers.view', 'customers.view_all', 'customers.create', 'customers.update', 'customers.assign', 'customers.status', 'customers.delete', 'leads.view', 'leads.view_all', 'leads.create', 'leads.update', 'leads.assign', 'leads.share', 'applications.view', 'applications.view_all', 'applications.create', 'applications.update', 'products.manage', 'lenders.manage', 'documents.view', 'documents.upload', 'documents.verify', 'documents.manage', 'sanctions.approve', 'disbursements.manage', 'payouts.manage', 'reports.view', 'eligibility.view', 'audit.view'];
 const employees = [
-  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
+  ['Kunal', 'Reniwal', 'kunalreniwal@kuvikloans.com'], ['Deepanshi', 'Reniwal', 'deepanshireniwal@kuvikloans.com'], ['Vivek K', 'Pandey', 'vivekkpandey@kuvikloans.com'], ['Pankaj', 'Kumawat', 'pankaj.kumawat@kuvikloans.com'], ['Radha', 'Koli', 'radha.koli@kuvikloans.com'], ['Sahil', 'Sain', 'sahil.sain@kuvikloans.com'], ['Disha', 'Sanwariya', 'disha.sanwariya@kuvikloans.com'], ['Anil', '', 'anil@kuvikloans.com'], ['Fardeen', 'Khan', 'fardeen@kuvikloans.com'], ['Jyoti', 'Mishra', 'jyoti@kuvikloans.com'], ['Divya', 'Nawal', 'divya@kuvikloans.com'], ['Tamanna', 'Ojwani', 'tamnnaojwani@kuvikloans.com'],
 ] as const;
 const products = [
   ['PERSONAL_LOAN', 'Personal Loan', ProductCategory.RETAIL], ['HOME_LOAN', 'Home Loan', ProductCategory.RETAIL], ['LAP', 'LAP / Mortgage Loan', ProductCategory.RETAIL], ['BUSINESS_LOAN', 'Business Loan', ProductCategory.BUSINESS],
@@ -57,7 +57,7 @@ async function seed() {
       } else await ruleRepository.save({ productId: product.id, ruleType: 'MIN_CIBIL', operator: 'GTE', ruleValue: 650, valueType: 'number', priority: 10 });
       await manager.getRepository(DocumentChecklist).upsert([{ productId: product.id, documentType: 'PAN', category: 'KYC', isRequired: true }, { productId: product.id, documentType: 'ADDRESS_PROOF', category: 'KYC', isRequired: true }], ['productId', 'documentType']);
     }
-    for (const name of ['Website', 'WhatsApp', 'Facebook', 'Google', 'Telecalling', 'DSA', 'Referral', 'Branch', 'Existing Customer']) await manager.getRepository(LeadSource).upsert({ name }, ['name']);
+    for (const name of ['Website', 'WhatsApp', 'Facebook', 'Google', 'Telecalling', 'DSA', 'Referral', 'Branch', 'Employee', 'Existing Customer']) await manager.getRepository(LeadSource).upsert({ name }, ['name']);
     for (const [code, name] of campaigns) await manager.getRepository(Campaign).upsert({ code, name }, ['code']);
     await manager.getRepository(Lender).upsert({ businessId: 'KUV-LENDER-000001', code: 'DEMO_BANK', name: 'Demo Bank' }, ['code']);
     const lender = await manager.getRepository(Lender).findOneByOrFail({ code: 'DEMO_BANK' });

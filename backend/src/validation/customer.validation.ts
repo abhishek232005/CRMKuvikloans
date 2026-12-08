@@ -58,7 +58,7 @@ export const customerInput = z.object({
   state: z.string().max(100).optional(),
   pincode: z.string().max(12).optional(),
   sourceId: z.string().uuid().optional(),
-  leadSourceType: z.enum(['Employed', 'Connected', 'Online']).optional(),
+  leadSourceType: z.enum(['Employed', 'Connected', 'Online', 'Branch', 'DSA']).optional(),
   employeeName: z.string().max(180).optional(),
   channelName: z.string().max(180).optional(),
   onlineSourceName: z.string().max(180).optional(),
@@ -94,12 +94,17 @@ export const leadFollowUpUpdateInput = z.object({
 function validateCustomLoanType(data: { preferredLoanType?: string; loanPurpose?: string }, ctx: z.RefinementCtx) {
   if (data.preferredLoanType === 'Other' && !data.loanPurpose?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['loanPurpose'], message: 'Enter the custom loan type' });
 }
-export const customerUpdateInput = customerInput.partial().superRefine((data, ctx) => { validateWorkflow(data, ctx); validateCustomLoanType(data, ctx); });
+function validateLeadSourceDetails(data: { leadSourceType?: string; employeeName?: string; channelName?: string; onlineSourceName?: string }, ctx: z.RefinementCtx) {
+  if (!data.leadSourceType) return;
+  const field = data.leadSourceType === 'Employed' ? 'employeeName' : data.leadSourceType === 'Online' ? 'onlineSourceName' : 'channelName';
+  if (!data[field]?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `${field} is required for this lead source` });
+}
+export const customerUpdateInput = customerInput.partial().superRefine((data, ctx) => { validateWorkflow(data, ctx); validateCustomLoanType(data, ctx); validateLeadSourceDetails(data, ctx); });
 
 /** Customer intake creation always includes the minimum data needed for its Lead. */
 export const customerCreateInput = customerInput.extend({
   employmentType: z.enum(CUSTOMER_EMPLOYMENT_TYPES),
-  leadSourceType: z.enum(['Employed', 'Connected', 'Online']),
+  leadSourceType: z.enum(['Employed', 'Connected', 'Online', 'Branch', 'DSA']),
   employeeName: z.string().min(1).max(180).optional(),
   channelName: z.string().min(1).max(180).optional(),
   onlineSourceName: z.string().min(1).max(180).optional(),
@@ -109,7 +114,12 @@ export const customerCreateInput = customerInput.extend({
   currentStatus: z.string().min(1).max(80),
 }).superRefine((data, ctx) => {
   validateCustomLoanType(data, ctx);
-  const field = data.leadSourceType === 'Employed' ? 'employeeName' : data.leadSourceType === 'Connected' ? 'channelName' : 'onlineSourceName';
+  validateLeadSourceDetails(data, ctx);
+  const field = data.leadSourceType === 'Employed' ? 'employeeName' : data.leadSourceType === 'Online' ? 'onlineSourceName' : 'channelName';
   if (!data[field]?.trim()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `${field} is required for this lead source` });
   if (!(CUSTOMER_FOLLOW_UP_STATUSES[data.followUpType] as readonly string[]).includes(data.currentStatus)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Current status must match the follow-up type' });
+  // An intake enquiry has no verified payment amount.  A completed
+  // disbursement must be recorded from its Lead/Application workflow so the
+  // immutable attribution and actual amount are captured in the ledger.
+  if (data.currentStatus === 'Fully Disbursement') ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['currentStatus'], message: 'Record a fully disbursed loan from the Lead follow-up or Application workflow with its actual disbursed amount' });
 });

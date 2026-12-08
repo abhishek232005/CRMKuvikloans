@@ -7,7 +7,7 @@ import { AuditLog } from '../entities/work-finance.entities';
 import { Team } from '../entities/access.entities';
 import { AppError } from '../middleware/error-handler';
 import type { AuthenticatedUser } from './auth.service';
-import { assertCampaignAccess, listVisibleCampaignIds } from './calling-access.service';
+import { assertCampaignAccess, authorizedTeamIds, listVisibleCampaignIds } from './calling-access.service';
 import { assertCallingPermission, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
 
 import { campaignInput, campaignUpdateInput, type CampaignInput } from './calling-campaign.validation';
@@ -43,11 +43,8 @@ async function campaignMetrics(auth: AuthenticatedUser, campaign: CallingCampaig
     .where('campaignCustomer.campaign_id = :campaignId', { campaignId: campaign.id });
   if (hasCallingRole(auth, 'sales_executive')) query.andWhere('assignment.employee_id = :employeeId', { employeeId: auth.id });
   else if (!isCallingOrganizationAdmin(auth)) {
-    const teamIds = (await AppDataSource.getRepository(CallingCampaignTeam).createQueryBuilder('campaignTeam')
-        .innerJoin(Team, 'team', 'team.id = campaignTeam.team_id AND team.manager_user_id = :managerId AND team.deleted_at IS NULL', { managerId: auth.id })
-        .select('campaignTeam.team_id', 'teamId').where('campaignTeam.campaign_id = :campaignId', { campaignId: campaign.id })
-        .getRawMany<{ teamId: string }>()).map(team => team.teamId);
-    if (teamIds.length) query.andWhere('(assignment.id IS NULL OR EXISTS (SELECT 1 FROM users scopedEmployee WHERE scopedEmployee.id = assignment.employee_id AND scopedEmployee.team_id IN (:...teamIds)))', { teamIds });
+    const teamIds = await authorizedTeamIds(auth, campaign);
+    if (teamIds?.length) query.andWhere('(assignment.id IS NULL OR EXISTS (SELECT 1 FROM users scopedEmployee WHERE scopedEmployee.id = assignment.employee_id AND scopedEmployee.team_id IN (:...teamIds)))', { teamIds });
     else query.andWhere('1 = 0');
   }
   const row = await query.getRawOne<{ totalCustomers: string; assignedCustomers: string; calledCustomers: string; interestedCustomers: string; pendingCustomers: string }>();

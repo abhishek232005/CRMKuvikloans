@@ -166,7 +166,17 @@ export class EmployeeMonthlyTarget extends UuidEntity {
   @Index() @Column({ type: "date" }) month!: string;
   @Column({ name: "customer_target", type: "int", unsigned: true, default: 0 }) customerTarget!: number;
   @Column({ name: "lead_target", type: "int", unsigned: true, default: 0 }) leadTarget!: number;
+  @Column({ name: 'amount_target', type: 'decimal', precision: 15, scale: 2, unsigned: true, default: 0 }) amountTarget!: string;
   @ManyToOne(() => User) @JoinColumn({ name: "user_id" }) user!: User;
+}
+
+@Entity('branch_monthly_targets')
+@Unique(['branchId', 'month'])
+export class BranchMonthlyTarget extends UuidEntity {
+  @Index() @Column({ name: 'branch_id', type: 'char', length: 36 }) branchId!: string;
+  @Index() @Column({ type: 'date' }) month!: string;
+  @Column({ name: 'disbursement_target', type: 'decimal', precision: 15, scale: 2, unsigned: true, default: 0 }) disbursementTarget!: string;
+  @ManyToOne(() => Branch) @JoinColumn({ name: 'branch_id' }) branch!: Branch;
 }
 
 /** Singleton-style configuration for the active lead-generation campaign. */
@@ -175,6 +185,7 @@ export class PerformanceCampaignSetting extends UuidEntity {
   @Column({ name: 'starts_at', type: 'date' }) startsAt!: string;
   @Column({ name: 'ends_at', type: 'date' }) endsAt!: string;
   @Column({ name: 'lead_target', type: 'int', unsigned: true, default: 0 }) leadTarget!: number;
+  @Column({ name: 'amount_target', type: 'decimal', precision: 15, scale: 2, unsigned: true, default: 0 }) amountTarget!: string;
 }
 
 /** Idempotency ledger: one recognition notification per employee/week/type. */

@@ -5,7 +5,7 @@ import { CALLING_PERMISSION } from '../constants/calling-permissions';
 
 const service = vi.hoisted(() => ({
   assignCallingCustomers: vi.fn(), reassignCallingCustomer: vi.fn(), listMyCallingQueue: vi.fn(),
-  getMyCallingProgress: vi.fn(), setMyCallingProgress: vi.fn(),
+  getMyCallingProgress: vi.fn(), setMyCallingProgress: vi.fn(), listCampaignCallingCustomers: vi.fn(),
 }));
 vi.mock('../services/calling-workflow.service', () => service);
 
@@ -35,6 +35,20 @@ describe('Calling assignment and employee workflow APIs', () => {
     expect(ctx.next).not.toHaveBeenCalled();
   });
 
+  it('accepts one bounded transaction chunk and rejects requests larger than that operational chunk', async () => {
+    const bulkIds = Array.from({ length: 250 }, (_, index) => `${String(index + 1).padStart(8, '0')}-1111-4111-8111-111111111111`);
+    service.assignCallingCustomers.mockResolvedValueOnce([]);
+    const bulk = context({ campaignCustomerIds: bulkIds, employeeId: id }, { id });
+    await controller.assign(bulk.req, bulk.res, bulk.next);
+    expect(service.assignCallingCustomers).toHaveBeenCalledWith(master, expect.objectContaining({ campaignCustomerIds: bulkIds }));
+    expect(bulk.res.status).toHaveBeenCalledWith(201);
+
+    const tooMany = context({ campaignCustomerIds: [...bulkIds, '99999999-1111-4111-8111-111111111111'], employeeId: id }, { id });
+    await controller.assign(tooMany.req, tooMany.res, tooMany.next);
+    expect(tooMany.next).toHaveBeenCalled();
+    expect(service.assignCallingCustomers).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects duplicate customer IDs and malformed assignment payloads', async () => {
     const ctx = context({ campaignCustomerIds: [secondId, secondId], employeeId: id }, { id });
     await controller.assign(ctx.req, ctx.res, ctx.next);
@@ -42,11 +56,33 @@ describe('Calling assignment and employee workflow APIs', () => {
     expect(service.assignCallingCustomers).not.toHaveBeenCalled();
   });
 
+  it('validates bounded customer-list pages and forwards their offset', async () => {
+    service.listCampaignCallingCustomers.mockResolvedValueOnce([{ campaignCustomerId: secondId }]);
+    const req = { params: { id }, query: { offset: '500', limit: '500' }, auth: master } as unknown as Request;
+    const res = { json: vi.fn().mockReturnThis() } as unknown as Response;
+    const next = vi.fn();
+    await controller.campaignCustomers(req, res, next);
+    expect(service.listCampaignCallingCustomers).toHaveBeenCalledWith(master, id, { offset: 500, limit: 500 });
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ data: [{ campaignCustomerId: secondId }] }));
+    expect(next).not.toHaveBeenCalled();
+
+    const invalidReq = { ...req, query: { offset: '-1', limit: '500' } } as unknown as Request;
+    await controller.campaignCustomers(invalidReq, res, next);
+    expect(next).toHaveBeenCalled();
+  });
+
   it('forwards reassignment reason and assignment ID', async () => {
     service.reassignCallingCustomer.mockResolvedValue({ id: secondId });
     const ctx = context({ employeeId: secondId, reason: 'Coverage change' }, { assignmentId: id });
     await controller.reassign(ctx.req, ctx.res, ctx.next);
     expect(service.reassignCallingCustomer).toHaveBeenCalledWith(master, id, { employeeId: secondId, reason: 'Coverage change' });
+  });
+
+  it.each(['', ' ', 'x'])('rejects a missing or too-short reassignment reason (%j)', async reason => {
+    const ctx = context({ employeeId: secondId, reason }, { assignmentId: id });
+    await controller.reassign(ctx.req, ctx.res, ctx.next);
+    expect(ctx.next).toHaveBeenCalled();
+    expect(service.reassignCallingCustomer).not.toHaveBeenCalled();
   });
 
   it('returns the authenticated employee queue and progress only', async () => {

@@ -5,13 +5,15 @@ import type ExcelJS from 'exceljs-hardened';
 import { AppError } from '../middleware/error-handler';
 
 export const CALLING_IMPORT_MAX_BYTES = 5 * 1024 * 1024;
-export const CALLING_IMPORT_MAX_ROWS = 5000;
+export const CALLING_IMPORT_MAX_ROWS = 20000;
 export const CALLING_IMPORT_MAX_COLUMNS = 32;
 export const CALLING_IMPORT_MAX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
 export const CALLING_IMPORT_MAX_ZIP_ENTRIES = 100;
-export const CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS = 5000;
-export const CALLING_IMPORT_XLSX_WORKER_MEMORY_MB = { oldGeneration: 128, youngGeneration: 32 } as const;
+export const CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS = 60000;
+export const CALLING_IMPORT_XLSX_WORKER_MEMORY_MB = { oldGeneration: 512, youngGeneration: 64 } as const;
+export const CALLING_IMPORT_XLSX_MAX_CONCURRENT_WORKERS = 1;
 const CALLING_IMPORT_MAX_RANGE_CELLS = CALLING_IMPORT_MAX_ROWS * CALLING_IMPORT_MAX_COLUMNS;
+let activeXlsxWorkers = 0;
 
 export type ParsedCallingFile = { headers: string[]; rows: Array<Array<string | number | boolean | null>> };
 
@@ -230,21 +232,53 @@ function assertBoundedXlsxXml(xmlFiles: Map<string, string>) {
 }
 
 export function runLimitedImportWorker<T>(source: string, data: Uint8Array, timeoutMs = CALLING_IMPORT_XLSX_PARSE_TIMEOUT_MS) {
-  const worker = new Worker(source, {
-    eval: true,
-    workerData: data,
-    resourceLimits: { maxOldGenerationSizeMb: CALLING_IMPORT_XLSX_WORKER_MEMORY_MB.oldGeneration, maxYoungGenerationSizeMb: CALLING_IMPORT_XLSX_WORKER_MEMORY_MB.youngGeneration, stackSizeMb: 4 },
-  });
+  if (activeXlsxWorkers >= CALLING_IMPORT_XLSX_MAX_CONCURRENT_WORKERS) {
+    return Promise.reject(new AppError(429, 'An XLSX import is already being processed. Retry this upload shortly.'));
+  }
+  activeXlsxWorkers++;
+  let worker: Worker;
+  try {
+    worker = new Worker(source, {
+      eval: true,
+      workerData: data,
+      // Node's --watch mode sends an internal { 'watch:require': ... } message
+      // to inherited workers. This parser listens for its first message, so
+      // inheriting the parent's watch loader can terminate parsing before the
+      // workbook result arrives.
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: CALLING_IMPORT_XLSX_WORKER_MEMORY_MB.oldGeneration, maxYoungGenerationSizeMb: CALLING_IMPORT_XLSX_WORKER_MEMORY_MB.youngGeneration, stackSizeMb: 4 },
+    });
+  } catch (error) {
+    activeXlsxWorkers--;
+    return Promise.reject(error);
+  }
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => { void worker.terminate(); reject(new AppError(413, 'XLSX parsing exceeded the 5 second safety limit')); }, timeoutMs);
-    worker.once('message', (message: T) => { clearTimeout(timer); void worker.terminate(); resolve(message); });
-    worker.once('error', () => { clearTimeout(timer); reject(new AppError(413, 'XLSX parser worker exceeded its safe resource limits')); });
+    let settled = false;
+    let released = false;
+    const release = () => { if (!released) { released = true; activeXlsxWorkers--; } };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate().finally(() => { release(); reject(error); });
+    };
+    const timer = setTimeout(() => fail(new AppError(413, `XLSX parsing exceeded the ${Math.ceil(timeoutMs / 1000)} second safety limit`)), timeoutMs);
+    worker.on('message', (message: T) => {
+      // Node's --watch runner sends internal watch:require/watch:import messages
+      // as the worker loads modules. They are not the parser result.
+      if (message && typeof message === 'object' && Object.keys(message).length > 0 && Object.keys(message).every(key => key.startsWith('watch:'))) return;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate().finally(() => { release(); resolve(message); });
+    });
+    worker.once('error', () => fail(new AppError(413, 'XLSX parser worker exceeded its safe resource limits')));
     worker.once('exit', code => {
-      if (code !== 0) { clearTimeout(timer); reject(new AppError(413, 'XLSX parser worker stopped unexpectedly')); }
+      release();
+      if (!settled) fail(new AppError(413, code !== 0 ? 'XLSX parser worker stopped unexpectedly' : 'XLSX parser exited before returning a result'));
     });
   });
 }
-
 async function parseXlsxInBoundedWorker(buffer: Buffer): Promise<ParsedCallingFile> {
   const workerSource = `
     const { parentPort, workerData } = require('node:worker_threads');
@@ -264,9 +298,9 @@ async function parseXlsxInBoundedWorker(buffer: Buffer): Promise<ParsedCallingFi
         ignoreNodes: ['drawing', 'legacyDrawing', 'picture', 'tableParts', 'mergeCells', 'dataValidations', 'conditionalFormatting', 'extLst'],
         maxEntryUncompressedSize: 25 * 1024 * 1024,
         maxTotalUncompressedSize: 25 * 1024 * 1024,
-        maxMergeCells: 5000 * 32,
-        maxDataValidationCells: 5000 * 32,
-        maxDefinedNameCells: 5000 * 32,
+        maxMergeCells: ${CALLING_IMPORT_MAX_RANGE_CELLS},
+        maxDataValidationCells: ${CALLING_IMPORT_MAX_RANGE_CELLS},
+        maxDefinedNameCells: ${CALLING_IMPORT_MAX_RANGE_CELLS},
       });
       if (!workbook.worksheets.length) throw new Error('no worksheet');
       let populatedSheet;
@@ -277,7 +311,7 @@ async function parseXlsxInBoundedWorker(buffer: Buffer): Promise<ParsedCallingFi
           if (values.some(value => value !== null && (typeof value !== 'string' || value.trim() !== ''))) rows.push(values);
         });
         if (rows.length) {
-          populatedSheet = { rows, rowCount: worksheet.rowCount, columnCount: worksheet.columnCount };
+          populatedSheet = { rows, rowCount: rows.length, columnCount: worksheet.columnCount };
           break;
         }
       }
@@ -288,6 +322,7 @@ async function parseXlsxInBoundedWorker(buffer: Buffer): Promise<ParsedCallingFi
   const message = await runLimitedImportWorker<{ rows?: Array<Array<string | number | boolean | null>>; rowCount?: number; columnCount?: number; error?: string }>(workerSource, Uint8Array.from(buffer));
   if (message.error === 'no populated worksheet') throw new AppError(400, 'The uploaded file is empty');
   if (message.error) throw new AppError(400, 'Unable to parse XLSX workbook');
+  if (!Array.isArray(message.rows)) throw new AppError(500, 'XLSX parser returned an invalid result');
   if ((message.rowCount ?? 0) > CALLING_IMPORT_MAX_ROWS + 1) throw new AppError(413, `Import exceeds ${CALLING_IMPORT_MAX_ROWS} data rows`);
   if ((message.columnCount ?? 0) > CALLING_IMPORT_MAX_COLUMNS) throw new AppError(400, `Import supports at most ${CALLING_IMPORT_MAX_COLUMNS} columns`);
   return validateTabularRows(message.rows ?? []);

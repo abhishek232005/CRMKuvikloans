@@ -1,11 +1,12 @@
 import { AppDataSource } from "../config/data-source";
 import type { EntityTarget, ObjectLiteral, SelectQueryBuilder } from "typeorm";
-import { ApplicationStatus, LeadStatus, QueryStatus } from "../constants/enums";
+import { ApplicationStatus, DisbursementStatus, LeadStatus, QueryStatus } from "../constants/enums";
 import { Customer, Lead } from "../entities/crm.entities";
 import {
   Agreement,
   CreditAssessment,
   Document,
+  Disbursement,
   EligibilityCheck,
   LoanApplication,
   LoanQuery,
@@ -18,6 +19,8 @@ import { scopeCustomers, scopeLeads } from "./ownership-scope";
 import { EmployeeMonthlyTarget, PerformanceAchievementNotification, PerformanceCampaignSetting, PerformanceWeeklyNotification, Role, User, UserRole } from "../entities/access.entities";
 import { kolkataWeekRange, performanceStatus, rankWeeklyCreators, targetProgress, weeklyPodium } from '../utils/performance-rules';
 import { RecordStatus } from "../constants/enums";
+import { campaignAmountChampions, campaignAmountProgress, campaignAmountStatus, campaignDateWindow, type CampaignAmountRow } from '../utils/campaign-progress';
+import { onlyCrmCustomers } from './crm-customer-scope';
 
 type CountRow = { value: string | null; count: string };
 
@@ -70,7 +73,7 @@ export async function getDashboardOverview(
   range: DashboardRange,
   includeAudit: boolean,
 ) {
-  const customers = await AppDataSource.getRepository(Customer).count();
+  const customers = await onlyCrmCustomers(AppDataSource.getRepository(Customer).createQueryBuilder('customer')).getCount();
   const leads = await countCreated(Lead, "lead", range);
   const applicationsQuery = addRange(
     AppDataSource.getRepository(LoanApplication).createQueryBuilder(
@@ -392,7 +395,7 @@ export function resolvePerformanceMonth(value?: string): PerformanceMonth {
 }
 
 function customerQuery(auth: AuthenticatedUser) {
-  const query = AppDataSource.getRepository(Customer).createQueryBuilder("customer");
+  const query = onlyCrmCustomers(AppDataSource.getRepository(Customer).createQueryBuilder("customer"));
   scopeCustomers(query, auth);
   return query;
 }
@@ -416,9 +419,32 @@ function kolkataTodayRange(now = new Date()) {
 
 function campaignWindow(setting?: PerformanceCampaignSetting | null) {
   if (!setting) return null;
-  const startsAt = new Date(`${setting.startsAt}T00:00:00+05:30`);
-  const endsAt = new Date(`${setting.endsAt}T00:00:00+05:30`);
-  return { startsAt, endsAt: new Date(endsAt.getTime() + 86_400_000), startsOn: setting.startsAt, endsOn: setting.endsAt, target: setting.leadTarget };
+  return { ...campaignDateWindow(setting.startsAt, setting.endsAt), startsOn: setting.startsAt, endsOn: setting.endsAt, target: Number(setting.amountTarget ?? 0) };
+}
+
+/** Actual, de-duplicated full disbursements, credited to the immutable creator. */
+async function campaignDisbursementRows(startsAt: Date, endsAt: Date, userId?: string): Promise<CampaignAmountRow[]> {
+  const query = AppDataSource.getRepository(LoanApplication).createQueryBuilder('application')
+    .innerJoin(Disbursement, 'disbursement', 'disbursement.application_id = application.id AND disbursement.deleted_at IS NULL')
+    .leftJoin('application.lead', 'lead')
+    .leftJoin('application.customer', 'customer')
+    .innerJoin(User, 'owner', 'owner.id = COALESCE(application.created_by_user_id, lead.created_by_user_id, customer.created_by_user_id) AND owner.deleted_at IS NULL')
+    .select('owner.id', 'userId')
+    .addSelect("CONCAT(owner.first_name, ' ', COALESCE(owner.last_name, ''))", 'name')
+    .addSelect('COALESCE(SUM(disbursement.amount), 0)', 'amount')
+    .where('application.deleted_at IS NULL')
+    .andWhere('disbursement.disbursed_at >= :startsAt AND disbursement.disbursed_at < :endsAt', { startsAt, endsAt })
+    .andWhere('application.status = :applicationStatus', { applicationStatus: ApplicationStatus.FULLY_DISBURSED })
+    .andWhere('disbursement.status = :disbursementStatus', { disbursementStatus: DisbursementStatus.FULLY_DISBURSED })
+    .andWhere('NOT EXISTS (SELECT 1 FROM disbursements duplicate WHERE duplicate.application_id = application.id AND duplicate.deleted_at IS NULL AND duplicate.status = :disbursementStatus AND (duplicate.disbursed_at > disbursement.disbursed_at OR (duplicate.disbursed_at = disbursement.disbursed_at AND duplicate.id > disbursement.id)))')
+    .groupBy('owner.id').addGroupBy('owner.first_name').addGroupBy('owner.last_name');
+  if (userId) query.andWhere('owner.id = :userId', { userId });
+  const rows = await query.getRawMany<{ userId: string; name: string; amount: string | number }>();
+  return rows.map(row => ({ userId: row.userId, name: row.name, amount: Number(row.amount ?? 0) }));
+}
+
+function sumCampaignAmounts(rows: CampaignAmountRow[]) {
+  return Math.round(rows.reduce((sum, row) => sum + Math.round(row.amount * 100), 0)) / 100;
 }
 
 async function createdLeadCount(userId: string, startsAt: Date, endsAt: Date) {
@@ -462,7 +488,7 @@ async function currentCampaign() {
   return campaignWindow(setting);
 }
 
-type AchievementWinner = { id: string; name: string; leads: number; achievementPercent?: number | null; contributionPercent?: number };
+type AchievementWinner = { id: string; name: string; leads: number; achievementPercent?: number | null };
 
 function champions(rows: { userId: string; name: string; leads: string | number }[]) {
   return rankWeeklyCreators(rows.map(row => ({ userId: row.userId, name: row.name, leads: asNumber(row.leads) })))
@@ -475,19 +501,18 @@ function resultState(endsAt: Date) {
 }
 
 /** Public winner summaries only: no private employee metrics are returned. */
-async function getTeamAchievements(period: PerformanceMonth, campaignInput?: Awaited<ReturnType<typeof currentCampaign>>) {
+async function getTeamAchievements(period: PerformanceMonth, campaignInput?: Awaited<ReturnType<typeof currentCampaign>>, campaignRowsInput?: CampaignAmountRow[]) {
   const week = kolkataWeekRange();
   const campaign = campaignInput === undefined ? await currentCampaign() : campaignInput;
   const [weeklyRows, monthlyRows, monthlyTargets, campaignRows] = await Promise.all([
     activeCreatorRows(week.startsAt, week.endsAt),
     activeCreatorRows(period.startsAt, period.endsAt),
     AppDataSource.getRepository(EmployeeMonthlyTarget).findBy({ month: `${period.month}-01` }),
-    campaign ? activeCreatorRows(campaign.startsAt, campaign.endsAt) : Promise.resolve([]),
+    campaignRowsInput ?? (campaign ? campaignDisbursementRows(campaign.startsAt, campaign.endsAt) : Promise.resolve([])),
   ]);
   const targetByUser = new Map(monthlyTargets.map(item => [item.userId, item.leadTarget]));
   const monthlyWinners: AchievementWinner[] = champions(monthlyRows).map(winner => ({ ...winner, achievementPercent: progress(winner.leads, targetByUser.get(winner.id)).percent }));
-  const campaignTotal = campaignRows.reduce((sum, row) => sum + asNumber(row.leads), 0);
-  const campaignWinners: AchievementWinner[] = champions(campaignRows).map(winner => ({ ...winner, contributionPercent: campaignTotal ? Math.round(winner.leads / campaignTotal * 100) : 0 }));
+  const campaignWinners = campaignAmountChampions(campaignRows);
   return {
     weekly: { state: 'provisional' as const, weekStart: week.weekStart, winners: champions(weeklyRows) },
     monthly: { state: resultState(period.endsAt), month: period.month, winners: monthlyWinners },
@@ -518,14 +543,14 @@ export async function getMyPerformance(auth: AuthenticatedUser, period: Performa
   const [todayCustomers, todayLeads] = await Promise.all([count(during(customerQuery(auth), "customer", today.startsAt, today.endsAt)), count(during(leadQuery(auth), "lead", today.startsAt, today.endsAt))]);
   const week = kolkataWeekRange();
   const campaign = await currentCampaign();
-  const [weeklyLeads, weeklyCreators, campaignLeads, achievements] = await Promise.all([
+  const [weeklyLeads, weeklyCreators, campaignRows] = await Promise.all([
     createdLeadCount(auth.id, week.startsAt, week.endsAt),
     activeCreatorRows(week.startsAt, week.endsAt),
-    campaign ? createdLeadCount(auth.id, campaign.startsAt, campaign.endsAt) : Promise.resolve(0),
-    getTeamAchievements(period, campaign),
+    campaign ? campaignDisbursementRows(campaign.startsAt, campaign.endsAt, auth.id) : Promise.resolve([]),
   ]);
+  const achievements = await getTeamAchievements(period, campaign, campaignRows);
   const rank = rankWeeklyCreators(weeklyCreators.map(row => ({ userId: row.userId, name: row.name, leads: asNumber(row.leads) }))).find(row => row.userId === auth.id)?.rank ?? null;
-  const campaignProgress = campaign ? progress(campaignLeads, campaign.target) : { target: null, achieved: campaignLeads, percent: null, remaining: null };
+  const campaignProgress = campaign ? campaignAmountProgress(sumCampaignAmounts(campaignRows), campaign.target) : null;
   const monthlyPercent = progress(createdLeads, target?.leadTarget).percent;
   const currentUser = await AppDataSource.getRepository(User).findOneBy({ id: auth.id });
   if (currentUser && target?.leadTarget) await createTargetAchievement(auth.id, `${currentUser.firstName} ${currentUser.lastName ?? ''}`.trim(), period.month, createdLeads, target.leadTarget);
@@ -538,7 +563,7 @@ export async function getMyPerformance(auth: AuthenticatedUser, period: Performa
     trend: weeks.map(([customerCount, leadCount], index) => ({ label: `Week ${index + 1}`, customers: customerCount, leads: leadCount })),
     activity: { todayCustomers, todayLeads, monthCustomers: newCustomers, monthLeads: newLeads },
     weekly: { weekStart: week.weekStart, leads: weeklyLeads, rank, status: performanceStatus(monthlyPercent), message: monthlyPercent !== null && monthlyPercent < 80 ? `💪 Keep Going, ${auth.email.split('@')[0]}! Your current achievement is ${monthlyPercent}%. Focus on consistent follow-ups and new lead generation. You can improve your performance! 🚀` : null },
-    campaign: campaign ? { ...campaign, mine: campaignProgress, status: performanceStatus(campaignProgress.percent) } : null,
+    campaign: campaign ? { ...campaign, mine: campaignProgress!, status: campaignAmountStatus(campaignProgress!.percent) } : null,
     achievements,
     dataQuality: { unknownLeadCreators, message: unknownLeadCreators ? "Some legacy leads have no recorded creator and are excluded from Created by Me metrics." : null },
   };
@@ -551,8 +576,8 @@ export async function getAdminPerformance(period: PerformanceMonth, search?: str
   const targetByUser = new Map(targetRows.map(row => [row.userId, row]));
   const rows = await Promise.all(users.map(async user => {
     const [customersCreated, customersAssigned, leadsCreated, leadsAssigned] = await Promise.all([
-      count(during(AppDataSource.getRepository(Customer).createQueryBuilder("customer").where("customer.created_by_user_id = :id", { id: user.id }), "customer", period.startsAt, period.endsAt)),
-      count(AppDataSource.getRepository(Customer).createQueryBuilder("customer").where("customer.assigned_rm_id = :id", { id: user.id })),
+      count(during(onlyCrmCustomers(AppDataSource.getRepository(Customer).createQueryBuilder("customer")).where("customer.created_by_user_id = :id", { id: user.id }), "customer", period.startsAt, period.endsAt)),
+      count(onlyCrmCustomers(AppDataSource.getRepository(Customer).createQueryBuilder("customer")).where("customer.assigned_rm_id = :id", { id: user.id })),
       count(during(AppDataSource.getRepository(Lead).createQueryBuilder("lead").where("lead.created_by_user_id = :id", { id: user.id }), "lead", period.startsAt, period.endsAt)),
       count(AppDataSource.getRepository(Lead).createQueryBuilder("lead").where("lead.assigned_to_id = :id", { id: user.id })),
     ]);
@@ -566,10 +591,10 @@ export async function getAdminPerformance(period: PerformanceMonth, search?: str
   const leaderboard = weeklyPodium(weeklyRows.map(row => ({ userId: row.userId, name: row.name, leads: asNumber(row.leads) }))).map(row => ({ rank: row.rank, id: row.userId, name: row.name, leads: row.leads }));
   const winner = leaderboard[0] ?? null;
   if (winner) await createWeeklyRecognition(winner, winner.leads, week.weekStart);
-  const campaignTotal = campaign ? await count(during(AppDataSource.getRepository(Lead).createQueryBuilder('lead').where('lead.created_by_user_id IS NOT NULL'), 'lead', campaign.startsAt, campaign.endsAt)) : 0;
-  const campaignContributions = campaign ? await activeCreatorRows(campaign.startsAt, campaign.endsAt) : [];
-  const campaignData = campaign ? { ...campaign, generatedLeads: campaignTotal, progress: progress(campaignTotal, campaign.target), contributions: campaignContributions.map(row => ({ id: row.userId, name: row.name, leads: asNumber(row.leads) })) } : null;
-  const achievements = await getTeamAchievements(period, campaign);
+  const campaignRows = campaign ? await campaignDisbursementRows(campaign.startsAt, campaign.endsAt) : [];
+  const campaignTotal = sumCampaignAmounts(campaignRows);
+  const campaignData = campaign ? { ...campaign, progress: campaignAmountProgress(campaignTotal, campaign.target) } : null;
+  const achievements = await getTeamAchievements(period, campaign, campaignRows);
   return { month: period.month, summary: { ...totals, customerAchievement: totals.customerTarget ? Math.round(totals.customers / totals.customerTarget * 100) : null, leadAchievement: totals.leadTarget ? Math.round(totals.leads / totals.leadTarget * 100) : null }, employees: rows, weekly: { weekStart: week.weekStart, provisional: true, leaderboard, winner }, campaign: campaignData, achievements };
 }
 
@@ -579,9 +604,9 @@ export async function setMonthlyTarget(userId: string, month: string, customerTa
   return repository.save(existing ? { ...existing, customerTarget, leadTarget } : { userId, month: `${month}-01`, customerTarget, leadTarget });
 }
 
-export async function setCampaign(startDate: string, endDate: string, leadTarget: number) {
+export async function setCampaign(startDate: string, endDate: string, amountTarget: number) {
   if (endDate < startDate) throw new Error('Campaign end date must be on or after the start date');
   const repository = AppDataSource.getRepository(PerformanceCampaignSetting);
   const current = await repository.createQueryBuilder('campaign').orderBy('campaign.updated_at', 'DESC').getOne();
-  return repository.save(current ? { ...current, startsAt: startDate, endsAt: endDate, leadTarget } : { startsAt: startDate, endsAt: endDate, leadTarget });
+  return repository.save(current ? { ...current, startsAt: startDate, endsAt: endDate, amountTarget: amountTarget.toFixed(2) } : { startsAt: startDate, endsAt: endDate, leadTarget: 0, amountTarget: amountTarget.toFixed(2) });
 }

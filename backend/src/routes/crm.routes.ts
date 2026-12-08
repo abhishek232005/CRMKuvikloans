@@ -15,6 +15,11 @@ crmRouter.get(
   customers.customerStats,
 );
 crmRouter.get(
+  "/customers/find-identity",
+  requirePermission("customers.create"),
+  customers.findCustomerIdentity,
+);
+crmRouter.get(
   "/customers/check-enquiry",
   requirePermission("customers.create"),
   customers.checkDuplicateEnquiry,
@@ -92,7 +97,7 @@ crmRouter.patch(
 crmRouter.get(
   "/customers/:id",
   requirePermission("customers.view"),
-  customers.ensureCustomerAccess,
+  customers.ensureCustomerDetailAccess,
   customers.getCustomer,
 );
 crmRouter.put(

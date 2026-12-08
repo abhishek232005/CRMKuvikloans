@@ -50,6 +50,8 @@ export type CustomerFormValues = {
   employeeName: string;
   employeeNameOther: string;
   channelName: string;
+  branchName: string;
+  dsaName: string;
   onlineSourceName: string;
   onlineSourceOther: string;
   remark: string;
@@ -97,6 +99,8 @@ export const emptyCustomerFormValues: CustomerFormValues = {
   employeeName: "",
   employeeNameOther: "",
   channelName: "",
+  branchName: "",
+  dsaName: "",
   onlineSourceName: "",
   onlineSourceOther: "",
   remark: "",
@@ -126,29 +130,10 @@ export function customerFormValues(
     source?.lifecycleStatus === "INACTIVE" ? "INACTIVE" : "ACTIVE";
   values.remark = source?.intakeLead?.snapshot?.notes ?? values.remark;
   values.preferredLoanType = String(source?.preferredLoanType ?? source?.preferredProduct?.name ?? values.preferredLoanType);
+  if (values.leadSourceType === "Branch") values.branchName = values.channelName;
+  if (values.leadSourceType === "DSA") values.dsaName = values.channelName;
   values.otherLoanName = source?.loanPurpose ?? values.otherLoanName;
   values.intakeLeadId = source?.intakeLead?.id ?? values.intakeLeadId;
-  const employeeChoices = [
-    "Vivek K Pandey Sir",
-    "Kunal Sir",
-    "Pankaj Kumawat",
-    "Radha Koli",
-    "Disha Sanwariya",
-    "Sahil Sain",
-    "Jyoti Mishra",
-    "Fardeen Khan",
-    "Anil Kumar",
-    "Tamanna Ojwani",
-    "Divya Nawal",
-  ];
-  if (
-    values.leadSourceType === "Employed" &&
-    values.employeeName &&
-    !employeeChoices.includes(values.employeeName)
-  ) {
-    values.employeeNameOther = values.employeeName;
-    values.employeeName = "Other";
-  }
   const onlineChoices = ["Website", "WhatsApp", "Google", "Branch", "DSA", "Other"];
   if (
     values.leadSourceType === "Online" &&
@@ -192,20 +177,17 @@ export function validateCustomerForm(
       errors.preferredLoanType = "Select a valid loan type.";
     if (!values.followUpType || !(values.followUpType in followUpStatuses)) errors.followUpType = "Select a follow-up type.";
     if (!(followUpStatuses[values.followUpType as FollowUpType] ?? []).includes(values.currentStatus as never)) errors.currentStatus = "Select a valid status for the follow-up type.";
-    // The UI labels this option "Channel" but submits the existing API value "Connected".
-    if (!["Employed", "Connected", "Online"].includes(values.leadSourceType))
+    // Existing API values remain stable for Employee, Channel, and Online.
+    if (!["Employed", "Connected", "Online", "Branch", "DSA"].includes(values.leadSourceType))
       errors.leadSourceType = "Select a lead source.";
-    if (values.leadSourceType === "Employed" && !values.employeeName.trim())
-      errors.employeeName = "Select an employee.";
-    if (values.employeeName === "Other" && !values.employeeNameOther.trim())
-      errors.employeeNameOther = "Enter employee name.";
-    if (values.leadSourceType === "Connected" && !values.channelName.trim())
-      errors.channelName = "Enter a channel name.";
-    if (values.leadSourceType === "Online" && !values.onlineSourceName.trim())
-      errors.onlineSourceName = "Select an online source.";
-    if (values.onlineSourceName === "Other" && !values.onlineSourceOther.trim())
-      errors.onlineSourceOther = "Enter source name.";
   }
+  if (values.leadSourceType === "Employed" && !values.employeeName.trim()) errors.employeeName = "Select an employee.";
+  if (values.employeeName === "Other" && !values.employeeNameOther.trim()) errors.employeeNameOther = "Enter employee name.";
+  if (values.leadSourceType === "Connected" && !values.channelName.trim()) errors.channelName = "Enter a channel name.";
+  if (values.leadSourceType === "Branch" && !values.branchName.trim()) errors.branchName = "Enter a branch name.";
+  if (values.leadSourceType === "DSA" && !values.dsaName.trim()) errors.dsaName = "Enter a DSA name.";
+  if (values.leadSourceType === "Online" && !values.onlineSourceName.trim()) errors.onlineSourceName = "Select an online source.";
+  if (values.onlineSourceName === "Other" && !values.onlineSourceOther.trim()) errors.onlineSourceOther = "Enter source name.";
   if (values.preferredLoanType === "Other" && !values.otherLoanName.trim())
     errors.otherLoanName = "Enter the loan name.";
   if (values.followUpType || values.currentStatus) {
@@ -258,7 +240,7 @@ export function customerPayload(values: CustomerFormValues, edit: boolean) {
         ? values.employeeNameOther
         : values.employeeName,
     ),
-    channelName: asText(values.channelName),
+    channelName: asText(values.leadSourceType === "Branch" ? values.branchName : values.leadSourceType === "DSA" ? values.dsaName : values.channelName),
     onlineSourceName: asText(
       values.onlineSourceName === "Other"
         ? values.onlineSourceOther

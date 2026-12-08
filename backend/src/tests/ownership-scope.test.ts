@@ -15,12 +15,16 @@ describe('CRM ownership scopes', () => {
     expect((qb as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('team.manager_user_id'), { viewerId: employee.id });
   });
 
-  it('limits employee leads and applications to assigned, customer-owned, or explicitly shared records', () => {
+  it('limits employee leads to their own creator or assignee ownership and explicitly shared records', () => {
     const lead = query(); const application = query();
     scopeLeads(lead, employee); scopeApplications(application, employee);
     expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('lead.assigned_to_id'), { viewerId: employee.id });
+    expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('lead.created_by_user_id'), { viewerId: employee.id });
     expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('leadShare.shared_to_id'), { viewerId: employee.id });
     expect((lead as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('leadShare.shared_by_id'), { viewerId: employee.id });
+    const leadOwnershipClause = (lead as any).andWhere.mock.calls[0][0] as string;
+    expect(leadOwnershipClause).not.toContain('customer.created_by_user_id');
+    expect(leadOwnershipClause).not.toContain('customer.assigned_rm_id');
     expect((application as any).andWhere).toHaveBeenCalledWith(expect.stringContaining('application.assigned_rm_id'), { viewerId: employee.id });
   });
 
