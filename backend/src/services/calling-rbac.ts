@@ -15,6 +15,17 @@ export function hasCallingOperationalManagerRole(auth: AuthenticatedUser): boole
     .some(role => hasCallingRole(auth, role));
 }
 
+/** Employee Calling behavior for existing operational-manager accounts remains bound to auth.id. */
+export function hasCallingEmployeeRole(auth: AuthenticatedUser): boolean {
+  return hasCallingRole(auth, 'sales_executive')
+    || hasCallingRole(auth, 'operation_manager')
+    || hasCallingRole(auth, 'channel_operation_oanager');
+}
+
+export const CALLING_EMPLOYEE_ROLE_CODES = [
+  'sales_executive', 'operation_manager', 'channel_operation_oanager',
+] as const;
+
 export function hasCallingPermission(auth: AuthenticatedUser, permission: CallingPermission): boolean {
   if (isCallingOrganizationAdmin(auth)) return CALLING_ROLE_PERMISSIONS.master_admin.includes(permission);
   return auth.permissions.includes(permission);

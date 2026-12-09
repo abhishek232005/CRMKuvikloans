@@ -17,7 +17,7 @@ import { AppError } from '../middleware/error-handler';
 import { decryptField, encryptField } from '../utils/field-crypto';
 import type { AuthenticatedUser } from './auth.service';
 import { assertCampaignAccess, authorizedTeamIds, listVisibleCampaignIds } from './calling-access.service';
-import { assertCallingPermission, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
+import { assertCallingPermission, hasCallingEmployeeRole, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
 import { classifyCallingCallback, type CallingCallbackFilter } from './calling-callback-state';
 
 type CallResultInput = {
@@ -79,7 +79,7 @@ async function callingCustomerForCampaignCustomer(campaignCustomerId: string) {
 
 export async function startCallingAttempt(auth: AuthenticatedUser, input: { assignmentId: string; submissionKey: string }) {
   assertCallingPermission(auth, CALLING_PERMISSION.ATTEMPTS_CREATE);
-  if (!hasCallingRole(auth, 'sales_executive')) throw new AppError(403, 'Only the assigned employee can start a call');
+  if (!hasCallingEmployeeRole(auth)) throw new AppError(403, 'Only the assigned employee can start a call');
   const existing = await AppDataSource.getRepository(CallingAttempt).findOneBy({ submissionKey: input.submissionKey });
   if (existing) {
     if (existing.employeeId !== auth.id || existing.assignmentId !== input.assignmentId) throw new AppError(409, 'This call submission key was already used');
@@ -151,7 +151,7 @@ export async function startCallingAttempt(auth: AuthenticatedUser, input: { assi
 
 export async function saveCallingAttemptResult(auth: AuthenticatedUser, attemptId: string, input: CallResultInput) {
   assertCallingPermission(auth, CALLING_PERMISSION.ATTEMPTS_CREATE);
-  if (!hasCallingRole(auth, 'sales_executive')) throw new AppError(403, 'Only the employee who started the call may submit its outcome');
+  if (!hasCallingEmployeeRole(auth)) throw new AppError(403, 'Only the employee who started the call may submit its outcome');
   if (input.interestStatus === CallingInterestStatus.CALLBACK_REQUIRED) {
     if (!input.callbackAt || input.callbackAt <= new Date()) throw new AppError(400, 'Choose a future callback time');
   } else if (input.callbackAt) throw new AppError(400, 'Callback time is only valid for CALLBACK_REQUIRED outcomes');
@@ -198,11 +198,11 @@ async function attemptsForCustomer(auth: AuthenticatedUser, campaignCustomerId: 
   const query = await attemptRelationsQuery();
   query.where('attempt.campaign_customer_id = :campaignCustomerId', { campaignCustomerId })
     .orderBy('attempt.callInitiatedAt', 'DESC').take(100);
-  if (hasCallingRole(auth, 'sales_executive')) query.andWhere('attempt.employee_id = :employeeId', { employeeId: auth.id });
+  if (hasCallingEmployeeRole(auth)) query.andWhere('attempt.employee_id = :employeeId', { employeeId: auth.id });
   const rows = await query.getMany();
   const visible = [];
   for (const attempt of rows) {
-    if (hasCallingRole(auth, 'sales_executive')) visible.push(attempt);
+    if (hasCallingEmployeeRole(auth)) visible.push(attempt);
     else if (await canSeeManagerAttempt(auth, customerRow.campaignId, attempt.employeeId)) visible.push(attempt);
   }
   return visible.map(attempt => ({ ...safeAttempt(attempt, attempt.customer, attempt.employee), campaign: { id: attempt.campaignCustomer.campaign.id, code: attempt.campaignCustomer.campaign.code, name: attempt.campaignCustomer.campaign.name } }));
@@ -228,7 +228,7 @@ export async function listCallingCallbacks(auth: AuthenticatedUser, filter: Call
   if (filter === 'overdue') query.andWhere(`attempt.callback_at <= NOW(6) AND NOT ${completedFollowup}`);
   if (filter === 'completed') query.andWhere(completedFollowup);
   query.orderBy('attempt.callbackAt', filter === 'completed' ? 'DESC' : 'ASC').take(500);
-  if (hasCallingRole(auth, 'sales_executive')) query.andWhere('attempt.employee_id = :employeeId', { employeeId: auth.id });
+  if (hasCallingEmployeeRole(auth)) query.andWhere('attempt.employee_id = :employeeId', { employeeId: auth.id });
   else if (!isCallingOrganizationAdmin(auth)) {
     const visibleIds = await listVisibleCampaignIds(auth);
     if (!visibleIds?.length) return [];
@@ -237,7 +237,7 @@ export async function listCallingCallbacks(auth: AuthenticatedUser, filter: Call
   const attempts = await query.getMany();
   const visible = [];
   for (const attempt of attempts) {
-    if (hasCallingRole(auth, 'sales_executive')) visible.push(attempt);
+    if (hasCallingEmployeeRole(auth)) visible.push(attempt);
     else if (await canSeeManagerAttempt(auth, attempt.campaignCustomer.campaignId, attempt.employeeId)) visible.push(attempt);
   }
   if (!visible.length) return [];

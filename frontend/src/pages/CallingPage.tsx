@@ -7,7 +7,7 @@ import { refreshCallingViews } from './calling-refresh';
 import { CallingCustomerCallDetails } from '../components/CallingCustomerCallDetails';
 import { isCallingSourceMappedElsewhere, sanitizeCallingImportMapping, suggestCallingImportMapping, updateCallingImportMapping } from './calling-import-mapping';
 import { areAllCallingCustomersSelected, hasValidReassignmentReason, selectableCallingCustomerIds, updateCallingCustomerSelection } from './calling-assignment-selection';
-import { callingAssignmentEmployees, missingRequiredCallingEmployees } from './calling-employee-options';
+import { callingAssignmentEmployees, canUseCallingEmployeeQueue, missingRequiredCallingEmployees } from './calling-employee-options';
 import { chunkCallingAssignmentIds, loadAllCallingCustomerPages } from './calling-assignment-batches';
 import { callingAssignmentFailureMessage } from './calling-assignment-errors';
 import { selectCallingRowsByRange } from './calling-row-range';
@@ -37,7 +37,7 @@ const importRowErrorLabel = (error: { field?: string; code: string }) => {
 export function CallingPage() {
   const { can, user } = useAuth();
   const userRoles = user?.roles.map(role => role.trim().toLowerCase()) ?? [];
-  const canQueue = can('calling.queue.view') && userRoles.includes('sales_executive') && !userRoles.some(role => ['master_admin', 'super_admin'].includes(role));
+  const canQueue = can('calling.queue.view') && canUseCallingEmployeeQueue(userRoles) && !userRoles.some(role => ['master_admin', 'super_admin'].includes(role));
   const canAssign = can('calling.assign');
   const canReport = can('calling.reports.view');
   const canViewCampaigns = can('calling.campaigns.view');

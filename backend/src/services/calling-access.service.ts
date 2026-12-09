@@ -5,7 +5,7 @@ import { CallingAssignment, CallingCampaign, CallingCampaignCustomer, CallingCam
 import { Role, User, UserRole, Team } from '../entities/access.entities';
 import type { AuthenticatedUser } from './auth.service';
 import { AppError } from '../middleware/error-handler';
-import { assertCallingPermission, hasCallingOperationalManagerRole, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
+import { assertCallingPermission, CALLING_EMPLOYEE_ROLE_CODES, hasCallingOperationalManagerRole, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
 import { campaignTeamsWithinScope } from './calling-team-scope';
 
 async function assertAsmCampaignTeamScope(auth: AuthenticatedUser, campaignId: string): Promise<string[]> {
@@ -153,7 +153,7 @@ export async function assertAssignableEmployee(auth: AuthenticatedUser, campaign
   if (teamIds && !teamIds.length) throw new AppError(403, 'No employee teams are authorized for this campaign');
   const employee = await AppDataSource.getRepository(User).createQueryBuilder('user')
     .innerJoin(UserRole, 'membership', 'membership.user_id = user.id')
-    .innerJoin(Role, 'role', "role.id = membership.role_id AND LOWER(role.code) = 'sales_executive'")
+    .innerJoin(Role, 'role', 'role.id = membership.role_id AND LOWER(role.code) IN (:...callingEmployeeRoles)', { callingEmployeeRoles: CALLING_EMPLOYEE_ROLE_CODES })
     .where('user.id = :employeeId AND user.status = :active AND user.deleted_at IS NULL', { employeeId, active: 'active' })
     .andWhere(teamIds ? 'user.team_id IN (:...teamIds)' : '1=1', teamIds ? { teamIds } : {})
     .getOne();

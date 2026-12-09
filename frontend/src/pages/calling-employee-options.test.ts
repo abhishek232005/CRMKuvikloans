@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { callingAssignmentEmployees, missingRequiredCallingEmployees } from './calling-employee-options';
+import { callingAssignmentEmployees, canUseCallingEmployeeQueue, missingRequiredCallingEmployees } from './calling-employee-options';
 
 describe('Calling assignment employee options', () => {
+  it('recognizes existing Calling employee roles and excludes managers/admins without employee roles', () => {
+    expect(canUseCallingEmployeeQueue(['sales_executive'])).toBe(true);
+    expect(canUseCallingEmployeeQueue(['Operation_manager'])).toBe(true);
+    expect(canUseCallingEmployeeQueue(['Channel_operation_oanager'])).toBe(true);
+    expect(canUseCallingEmployeeQueue(['channel_operation_manager'])).toBe(false);
+    expect(canUseCallingEmployeeQueue(['area_sales_manager'])).toBe(false);
+    expect(canUseCallingEmployeeQueue(['super_admin'])).toBe(false);
+  });
+
   it('shows clean full names once per employee while preserving employee IDs', () => {
     const employees = [
       { id: 'anil-id', firstName: 'Anil', lastName: 'Kumar', teamName: 'Other Team' },

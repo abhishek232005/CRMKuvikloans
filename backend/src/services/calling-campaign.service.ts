@@ -8,7 +8,8 @@ import { Team } from '../entities/access.entities';
 import { AppError } from '../middleware/error-handler';
 import type { AuthenticatedUser } from './auth.service';
 import { assertCampaignAccess, authorizedTeamIds, listVisibleCampaignIds } from './calling-access.service';
-import { assertCallingPermission, hasCallingRole, isCallingOrganizationAdmin } from './calling-rbac';
+import { assertCallingPermission, isCallingOrganizationAdmin } from './calling-rbac';
+import { callingCampaignMetricEmployeeId } from './calling-campaign-metrics-scope';
 
 import { campaignInput, campaignUpdateInput, type CampaignInput } from './calling-campaign.validation';
 export { campaignInput, campaignUpdateInput } from './calling-campaign.validation';
@@ -32,16 +33,19 @@ function safeCampaign(campaign: CallingCampaign) {
 }
 
 async function campaignMetrics(auth: AuthenticatedUser, campaign: CallingCampaign) {
+  const employeeId = callingCampaignMetricEmployeeId(auth);
   const query = AppDataSource.getRepository(CallingCampaignCustomer).createQueryBuilder('campaignCustomer')
     .leftJoin(CallingAssignment, 'assignment', 'assignment.campaign_customer_id = campaignCustomer.id AND assignment.ended_at IS NULL')
-    .leftJoin(CallingAttempt, 'attempt', 'attempt.campaign_customer_id = campaignCustomer.id AND attempt.result_saved_at IS NOT NULL')
+    .leftJoin(CallingAttempt, 'attempt', employeeId
+      ? 'attempt.campaign_customer_id = campaignCustomer.id AND attempt.result_saved_at IS NOT NULL AND attempt.employee_id = :employeeId'
+      : 'attempt.campaign_customer_id = campaignCustomer.id AND attempt.result_saved_at IS NOT NULL', employeeId ? { employeeId } : {})
     .select('COUNT(DISTINCT campaignCustomer.id)', 'totalCustomers')
     .addSelect('COUNT(DISTINCT CASE WHEN assignment.id IS NOT NULL THEN campaignCustomer.id END)', 'assignedCustomers')
     .addSelect('COUNT(DISTINCT CASE WHEN attempt.id IS NOT NULL THEN campaignCustomer.id END)', 'calledCustomers')
     .addSelect("COUNT(DISTINCT CASE WHEN attempt.interest_status = 'INTERESTED' THEN campaignCustomer.id END)", 'interestedCustomers')
     .addSelect("COUNT(DISTINCT CASE WHEN campaignCustomer.workflow_status = 'PENDING' AND assignment.id IS NOT NULL THEN campaignCustomer.id END)", 'pendingCustomers')
     .where('campaignCustomer.campaign_id = :campaignId', { campaignId: campaign.id });
-  if (hasCallingRole(auth, 'sales_executive')) query.andWhere('assignment.employee_id = :employeeId', { employeeId: auth.id });
+  if (employeeId) query.andWhere('assignment.employee_id = :employeeId', { employeeId });
   else if (!isCallingOrganizationAdmin(auth)) {
     const teamIds = await authorizedTeamIds(auth, campaign);
     if (teamIds?.length) query.andWhere('(assignment.id IS NULL OR EXISTS (SELECT 1 FROM users scopedEmployee WHERE scopedEmployee.id = assignment.employee_id AND scopedEmployee.team_id IN (:...teamIds)))', { teamIds });

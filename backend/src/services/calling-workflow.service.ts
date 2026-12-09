@@ -18,7 +18,7 @@ import { AppError } from '../middleware/error-handler';
 import type { AuthenticatedUser } from './auth.service';
 import { assertCampaignAccess, authorizedTeamIds } from './calling-access.service';
 import { assertAssignableEmployee } from './calling-access.service';
-import { assertCallingPermission, hasCallingRole } from './calling-rbac';
+import { assertCallingPermission, CALLING_EMPLOYEE_ROLE_CODES, hasCallingEmployeeRole, hasCallingRole } from './calling-rbac';
 
 const assignmentView = (assignment: CallingAssignment) => ({
   id: assignment.id,
@@ -40,7 +40,7 @@ async function assertEmployeeInCurrentScope(
   if (teamIds && !teamIds.length) throw new AppError(403, 'No employee teams are authorized for this campaign');
   const employee = await manager.getRepository(User).createQueryBuilder('user')
     .innerJoin(UserRole, 'membership', 'membership.user_id = user.id')
-    .innerJoin(Role, 'role', "role.id = membership.role_id AND LOWER(role.code) = 'sales_executive'")
+    .innerJoin(Role, 'role', 'role.id = membership.role_id AND LOWER(role.code) IN (:...callingEmployeeRoles)', { callingEmployeeRoles: CALLING_EMPLOYEE_ROLE_CODES })
     .where('user.id = :employeeId AND user.status = :active AND user.deleted_at IS NULL', { employeeId, active: 'active' })
     .andWhere(teamIds ? 'user.team_id IN (:...teamIds)' : '1=1', teamIds ? { teamIds } : {})
     .setLock('pessimistic_write')
@@ -153,7 +153,7 @@ export async function reassignCallingCustomer(auth: AuthenticatedUser, assignmen
 
 export async function listMyCallingQueue(auth: AuthenticatedUser) {
   assertCallingPermission(auth, CALLING_PERMISSION.QUEUE_VIEW);
-  if (!hasCallingRole(auth, 'sales_executive')) throw new AppError(403, 'Only an assigned employee can access the calling queue');
+  if (!hasCallingEmployeeRole(auth)) throw new AppError(403, 'Only an assigned employee can access the calling queue');
   const rows = await AppDataSource.getRepository(CallingAssignment).createQueryBuilder('assignment')
     .innerJoinAndSelect('assignment.campaignCustomer', 'campaignCustomer')
     .innerJoinAndSelect('campaignCustomer.campaign', 'campaign')
@@ -278,10 +278,11 @@ export async function listAssignableCallingEmployees(auth: AuthenticatedUser, ca
   const teamIds = await authorizedTeamIds(auth, campaign);
   const query = AppDataSource.getRepository(User).createQueryBuilder('user')
     .innerJoin(UserRole, 'membership', 'membership.user_id = user.id')
-    .innerJoin(Role, 'role', "role.id = membership.role_id AND LOWER(role.code) = 'sales_executive'")
+    .innerJoin(Role, 'role', 'role.id = membership.role_id AND LOWER(role.code) IN (:...callingEmployeeRoles)', { callingEmployeeRoles: CALLING_EMPLOYEE_ROLE_CODES })
     .select(['user.id', 'user.firstName', 'user.lastName', 'user.teamId'])
     .where('user.status = :active AND user.deleted_at IS NULL', { active: 'active' })
-    .orderBy('user.firstName', 'ASC').take(500);
+    .andWhere('role.status = :activeRole AND role.deleted_at IS NULL', { activeRole: 'active' })
+    .distinct(true).orderBy('user.firstName', 'ASC').take(500);
   if (teamIds !== null) {
     if (!teamIds.length) return [];
     query.andWhere('user.team_id IN (:...teamIds)', { teamIds });
@@ -302,7 +303,7 @@ export async function listAssignableCallingEmployees(auth: AuthenticatedUser, ca
 }
 
 async function requireEmployeeCampaign(auth: AuthenticatedUser, campaignId: string, permission: CallingPermission) {
-  if (!hasCallingRole(auth, 'sales_executive')) throw new AppError(403, 'Calling progress belongs to the signed-in employee');
+  if (!hasCallingEmployeeRole(auth)) throw new AppError(403, 'Calling progress belongs to the signed-in employee');
   return assertCampaignAccess(auth, campaignId, permission);
 }
 

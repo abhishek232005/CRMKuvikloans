@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { QueryRunner } from 'typeorm';
 import { CALLING_PERMISSION, CALLING_ROLE_PERMISSIONS, normalizeRoleCode } from '../constants/calling-permissions';
 import { CallingSystemPermissions1795761000001 } from '../migrations/1795761000001-CallingSystemPermissions';
-import { assertCallingPermission, hasCallingOperationalManagerRole, hasCallingRole } from '../services/calling-rbac';
+import { assertCallingPermission, hasCallingEmployeeRole, hasCallingOperationalManagerRole, hasCallingRole } from '../services/calling-rbac';
 import { assertCallingDashboardAccess } from '../services/calling-dashboard-access';
 import { requireCallingDashboardAccess } from '../middleware/calling-auth.middleware';
 import { AppError } from '../middleware/error-handler';
 import type { AuthenticatedUser } from '../services/auth.service';
+import { callingCampaignMetricEmployeeId } from '../services/calling-campaign-metrics-scope';
 
 const auth = (roles: string[], permissions: string[] = []) => ({ id: 'user-1', email: 'test@example.com', roles, permissions }) as AuthenticatedUser;
 
@@ -21,11 +22,26 @@ describe('calling role and permission boundaries', () => {
     const disha = auth(['Channel_operation_oanager'], [CALLING_PERMISSION.CAMPAIGNS_VIEW, CALLING_PERMISSION.HISTORY_VIEW, CALLING_PERMISSION.CALLBACKS_MANAGE]);
     expect(hasCallingOperationalManagerRole(jyoti)).toBe(true);
     expect(hasCallingOperationalManagerRole(disha)).toBe(true);
+    expect(hasCallingEmployeeRole(jyoti)).toBe(true);
+    expect(hasCallingEmployeeRole(disha)).toBe(true);
     for (const user of [jyoti, disha]) {
       expect(() => assertCallingPermission(user, CALLING_PERMISSION.CALLBACKS_MANAGE)).not.toThrow();
       expect(() => assertCallingPermission(user, CALLING_PERMISSION.HISTORY_VIEW)).not.toThrow();
       expect(() => assertCallingPermission(user, CALLING_PERMISSION.ASSIGN)).toThrow(AppError);
     }
+    expect(hasCallingEmployeeRole(auth(['area_sales_manager']))).toBe(false);
+    expect(hasCallingEmployeeRole(auth(['super_admin']))).toBe(false);
+    expect(hasCallingEmployeeRole(auth(['channel_operation_manager']))).toBe(false);
+  });
+
+  it('scopes Calling campaign metrics to the employee while keeping admins organization-wide', () => {
+    const jyoti = { ...auth(['Operation_manager']), id: 'jyoti-id' };
+    const fardeen = { ...auth(['sales_executive']), id: 'fardeen-id' };
+    const adminWithAdditionalRole = { ...auth(['super_admin', 'sales_executive']), id: 'admin-id' };
+    expect(callingCampaignMetricEmployeeId(jyoti)).toBe('jyoti-id');
+    expect(callingCampaignMetricEmployeeId(fardeen)).toBe('fardeen-id');
+    expect(callingCampaignMetricEmployeeId(adminWithAdditionalRole)).toBeUndefined();
+    expect(callingCampaignMetricEmployeeId(auth(['area_sales_manager']))).toBeUndefined();
   });
 
   it('grants master_admin and super_admin identical full Calling permissions', () => {
