@@ -77,7 +77,7 @@ describe('Customer intake form', () => {
   });
 
   it('keeps an existing employee name when the active directory no longer lists it', () => {
-    expect(customerFormValues({ leadSourceType: 'Employed', employeeName: 'Deepanshi Reniwal' })).toMatchObject({ leadSourceType: 'Employed', employeeName: 'Deepanshi Reniwal' });
+    expect(customerFormValues({ leadSourceType: 'Employed', employeeName: 'Historical Employee' })).toMatchObject({ leadSourceType: 'Employed', employeeName: 'Historical Employee' });
   });
 
   it('maps professional-only financial fields without exposing removed fields', () => {

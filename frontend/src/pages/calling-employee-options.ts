@@ -23,7 +23,7 @@ export function callingAssignmentEmployees<T extends CallingEmployeeOption>(empl
       .replace(/\s+/g, ' ')
       .trim();
 
-    if (!fullName || fullName.toLocaleLowerCase() === 'anil kumar') return [];
+    if (!fullName || ['anil kumar', 'deepanshi reniwal'].includes(fullName.toLocaleLowerCase())) return [];
     return [{ ...employee, fullName }];
   });
 }

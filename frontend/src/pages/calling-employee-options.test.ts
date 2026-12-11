@@ -15,7 +15,7 @@ describe('Calling assignment employee options', () => {
     const employees = [
       { id: 'anil-id', firstName: 'Anil', lastName: 'Kumar', teamName: 'Other Team' },
       { id: 'jyoti-id', firstName: 'Jyoti', lastName: 'Mishra', teamName: 'Radha Koli Team' },
-      { id: 'deepanshi-id', firstName: 'Deepanshi', lastName: 'Reniwal', teamName: 'Pankaj Kumawat Team' },
+      { id: 'removed-employee-id', firstName: 'Deepanshi', lastName: 'Reniwal', teamName: 'Pankaj Kumawat Team' },
       { id: 'divya-id', firstName: 'Divya', lastName: 'Nawal', teamName: null },
       { id: 'fardeen-id', firstName: 'Fardeen', lastName: 'Khan', teamName: null },
       { id: 'sahil-id', firstName: 'Sahil', lastName: 'Sain', teamName: null },
@@ -27,7 +27,6 @@ describe('Calling assignment employee options', () => {
     const options = callingAssignmentEmployees(employees);
     expect(options.map(({ id, fullName }) => [id, fullName])).toEqual([
       ['jyoti-id', 'Jyoti Mishra'],
-      ['deepanshi-id', 'Deepanshi Reniwal'],
       ['divya-id', 'Divya Nawal'],
       ['fardeen-id', 'Fardeen Khan'],
       ['sahil-id', 'Sahil Sain'],
