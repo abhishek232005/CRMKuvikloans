@@ -20,6 +20,7 @@ import { queueWhatsAppEvent } from '../services/whatsapp-notification.service';
 import { FULLY_DISBURSEMENT_FILTER, resolveCustomerStatusFilter } from '../utils/customer-status-filter';
 import { customerIdentityLockName } from '../utils/customer-identity-lock';
 import { onlyCrmCustomers } from '../services/crm-customer-scope';
+import { writeCrmExcelExport } from '../services/crm-excel-export';
 
 const statuses = Object.values(CustomerLifecycleStatus);
 const customerListStatuses = [...statuses, FULLY_DISBURSEMENT_FILTER] as unknown as [string, ...string[]];
@@ -262,6 +263,57 @@ export const listCustomers: RequestHandler = async (req, res, next) => {
       }) : [];
       return { ...safeCustomer(customer), enquiries, latestEnquiry: enquiries[0] ?? null, ownership: { createdBy: customer.createdByUserId ? people.get(customer.createdByUserId) ?? null : null, assignedTo: customer.assignedRmId ? people.get(customer.assignedRmId) ?? null : null } };
     }), pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } });
+  } catch (error) { next(error); }
+};
+
+export const exportCustomers: RequestHandler = async (req, res, next) => {
+  try {
+    const filters = z.object({
+      search: z.string().max(200).optional(),
+      lifecycleStatus: z.enum(customerListStatuses).optional(),
+      status: z.enum(customerListStatuses).optional(),
+      currentStatus: z.enum(customerCurrentStatuses).optional(),
+      employeeUserId: z.string().uuid().optional(),
+    }).superRefine((value, context) => {
+      if (value.lifecycleStatus && value.status && value.lifecycleStatus !== value.status) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Conflicting status filters' });
+      if (value.currentStatus && (value.lifecycleStatus || value.status)) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Conflicting status filters' });
+    }).parse(req.query);
+    const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer')
+      .leftJoin('customer.source', 'source').leftJoin('customer.campaign', 'campaign')
+      .leftJoin('customer.preferredProduct', 'preferredProduct').leftJoin('customer.assignedRm', 'assignedRm')
+      .select('customer.businessId', 'businessId').addSelect('customer.fullName', 'fullName')
+      .addSelect('customer.mobile', 'mobile').addSelect('customer.alternateMobile', 'alternateMobile')
+      .addSelect('customer.email', 'email').addSelect('customer.lifecycleStatus', 'lifecycleStatus')
+      .addSelect('customer.currentStatus', 'currentStatus').addSelect('customer.dob', 'dob')
+      .addSelect('customer.gender', 'gender').addSelect('customer.city', 'city').addSelect('customer.state', 'state')
+      .addSelect('customer.employmentType', 'employmentType').addSelect('customer.leadSourceType', 'leadSourceType')
+      .addSelect('source.name', 'sourceName').addSelect('campaign.name', 'campaignName')
+      .addSelect('preferredProduct.name', 'productName').addSelect('customer.preferredLoanType', 'preferredLoanType')
+      .addSelect('customer.requestedLoanAmount', 'requestedLoanAmount').addSelect('customer.monthlyIncome', 'monthlyIncome')
+      .addSelect('customer.createdAt', 'createdAt').addSelect('assignedRm.firstName', 'assignedFirstName')
+      .addSelect('assignedRm.lastName', 'assignedLastName');
+    onlyCrmCustomers(query);
+    scopeCustomerList(query, req.auth);
+    groupCustomerIdentities(query, req.auth);
+    if (filters.search) query.andWhere('(customer.full_name LIKE :search OR customer.business_id LIKE :search OR customer.mobile LIKE :search OR customer.email LIKE :search)', { search: `%${filters.search}%` });
+    const statusFilter = resolveCustomerStatusFilter(filters.lifecycleStatus ?? filters.status, filters.currentStatus);
+    if (statusFilter) query.andWhere(`${statusFilter.field} = :statusValue`, { statusValue: statusFilter.value });
+    if (filters.employeeUserId) query.andWhere('(customer.created_by_user_id = :employeeUserId OR customer.assigned_rm_id = :employeeUserId)', { employeeUserId: filters.employeeUserId });
+    query.orderBy('customer.createdAt', 'DESC').addOrderBy('customer.id', 'DESC');
+    const rows = await query.stream() as AsyncIterable<Record<string, unknown>>;
+    await writeCrmExcelExport(res, 'Customers_Export.xlsx', 'Customers', [
+      { header: 'Customer ID', key: 'businessId', width: 20, text: true }, { header: 'Name', key: 'fullName', width: 28 },
+      { header: 'Mobile', key: 'mobile', width: 20, text: true }, { header: 'Alternate Mobile', key: 'alternateMobile', width: 20, text: true },
+      { header: 'Email', key: 'email', width: 32 }, { header: 'Lifecycle Status', key: 'lifecycleStatus', width: 22 },
+      { header: 'Current Status', key: 'currentStatus', width: 26 }, { header: 'Date of Birth', key: 'dob', width: 18, date: true },
+      { header: 'Gender', key: 'gender', width: 14 }, { header: 'City', key: 'city', width: 20 }, { header: 'State', key: 'state', width: 20 },
+      { header: 'Employment Type', key: 'employmentType', width: 22 }, { header: 'Lead Source Type', key: 'leadSourceType', width: 20 },
+      { header: 'Source', key: 'sourceName', width: 22 }, { header: 'Campaign', key: 'campaignName', width: 24 },
+      { header: 'Preferred Product', key: 'productName', width: 24 }, { header: 'Preferred Loan Type', key: 'preferredLoanType', width: 24 },
+      { header: 'Requested Loan Amount', key: 'requestedLoanAmount', width: 24 }, { header: 'Monthly Income', key: 'monthlyIncome', width: 20 },
+      { header: 'Created Date', key: 'createdAt', width: 18, date: true }, { header: 'Assigned To', key: 'assignedFirstName', width: 22 },
+      { header: 'Assigned To Last Name', key: 'assignedLastName', width: 24 },
+    ], rows);
   } catch (error) { next(error); }
 };
 export const customerStats: RequestHandler = async (req, res, next) => { try { const query = AppDataSource.getRepository(Customer).createQueryBuilder('customer').select('customer.lifecycle_status', 'status').addSelect('COUNT(*)', 'count').groupBy('customer.lifecycle_status'); onlyCrmCustomers(query); scopeCustomerList(query, req.auth); groupCustomerIdentities(query, req.auth); const rows = await query.getRawMany<{ status: CustomerLifecycleStatus; count: string }>(); const count = (status: CustomerLifecycleStatus) => Number(rows.find(row => row.status === status)?.count ?? 0); res.json({ success: true, data: { total: rows.reduce((sum, row) => sum + Number(row.count), 0), active: count(CustomerLifecycleStatus.ACTIVE), new: count(CustomerLifecycleStatus.NEW), loanProcessing: count(CustomerLifecycleStatus.LOAN_PROCESSING), loanDisbursed: count(CustomerLifecycleStatus.LOAN_DISBURSED), loanCompleted: count(CustomerLifecycleStatus.LOAN_COMPLETED) } }); } catch (error) { next(error); } };

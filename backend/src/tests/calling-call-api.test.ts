@@ -49,6 +49,19 @@ describe('Calling attempts, outcomes and callback APIs', () => {
     expect(ctx.next).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['NOT_ATTENDED_CALL', 'NOT_ATTENDED_CALL'],
+    ['PHONE_SWITCHED_OFF', 'PHONE_SWITCHED_OFF'],
+  ])('accepts and saves the %s outcome', async (_label, interestStatus) => {
+    const body = { connectionResult: 'NOT_CONNECTED', interestStatus };
+    service.saveCallingAttemptResult.mockResolvedValue({ id, interestStatus });
+    const ctx = context(body, { attemptId: id });
+    await controller.result(ctx.req, ctx.res, ctx.next);
+    expect(service.saveCallingAttemptResult).toHaveBeenCalledWith(employee, id, body);
+    expect(ctx.res.json).toHaveBeenCalledWith({ success: true, data: { id, interestStatus } });
+    expect(ctx.next).not.toHaveBeenCalled();
+  });
+
   it('returns only service-scoped history and callbacks and checks route permissions', async () => {
     const history = context({}, { campaignCustomerId: id });
     service.getCallingAttemptHistory.mockResolvedValue([]);

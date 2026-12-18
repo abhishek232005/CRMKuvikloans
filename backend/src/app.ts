@@ -38,4 +38,3 @@ app.use('/api/v1', applicationRouter);
 app.use('/api/v1', dashboardRouter);
 app.use(notFound);
 app.use(errorHandler);
-

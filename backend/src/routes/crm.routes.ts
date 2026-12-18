@@ -1,7 +1,7 @@
 import { Router } from "express";
 import * as controller from "../controllers/crm.controller";
 import * as customers from "../controllers/customer.controller";
-import { authenticate, requireAnyPermission, requirePermission } from "../middleware/auth.middleware";
+import { authenticate, requireAnyPermission, requirePermission, requireSuperAdmin } from "../middleware/auth.middleware";
 export const crmRouter = Router();
 crmRouter.use(authenticate);
 crmRouter.get(
@@ -23,6 +23,11 @@ crmRouter.get(
   "/customers/check-enquiry",
   requirePermission("customers.create"),
   customers.checkDuplicateEnquiry,
+);
+crmRouter.get(
+  "/customers/export",
+  requireSuperAdmin,
+  customers.exportCustomers,
 );
 crmRouter.get(
   "/customers",
@@ -117,6 +122,7 @@ crmRouter.get(
   requireAnyPermission("leads.view", "leads.create", "leads.update", "eligibility.view"),
   controller.referenceData,
 );
+crmRouter.get("/leads/export", requireSuperAdmin, controller.exportLeads);
 crmRouter.get("/leads", requirePermission("leads.view"), controller.listLeads);
 crmRouter.post(
   "/leads",

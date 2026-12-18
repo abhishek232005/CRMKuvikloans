@@ -30,6 +30,7 @@ import {
 } from "../services/customer-ownership.service";
 import { PANKAJ_VISIBLE_EMPLOYEE_EMAILS } from "../services/ownership-scope";
 import { queueWhatsAppEvent } from "../services/whatsapp-notification.service";
+import { writeCrmExcelExport } from "../services/crm-excel-export";
 import {
   CUSTOMER_FOLLOW_UP_STATUSES,
   leadFollowUpUpdateInput,
@@ -299,6 +300,36 @@ export const listLeads: RequestHandler = async (req, res, next) => {
   } catch (e) {
     next(e);
   }
+};
+export const exportLeads: RequestHandler = async (req, res, next) => {
+  try {
+    const q = listInput.omit({ page: true, limit: true }).parse(req.query);
+    const qb = AppDataSource.getRepository(Lead).createQueryBuilder('lead')
+      .leftJoin('lead.customer', 'customer').leftJoin('lead.source', 'source')
+      .leftJoin('lead.campaign', 'campaign').leftJoin('lead.product', 'product').leftJoin('lead.assignedTo', 'assignedTo')
+      .select('lead.businessId', 'businessId').addSelect('customer.fullName', 'customerName')
+      .addSelect('customer.mobile', 'mobile').addSelect('source.name', 'sourceName')
+      .addSelect('campaign.name', 'campaignName').addSelect('product.name', 'productName')
+      .addSelect('lead.requiredAmount', 'requiredAmount').addSelect('lead.status', 'status')
+      .addSelect("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(lead.snapshot, '$.enquiry.currentStatus')), customer.current_status)", 'currentStatus')
+      .addSelect('lead.createdAt', 'createdAt').addSelect('assignedTo.firstName', 'assignedFirstName')
+      .addSelect('assignedTo.lastName', 'assignedLastName');
+    scopeLeads(qb, req.auth);
+    if (q.search) qb.andWhere('(lead.business_id LIKE :search OR customer.full_name LIKE :search OR customer.mobile LIKE :search)', { search: `%${q.search}%` });
+    if (q.currentStatus) qb.andWhere("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(lead.snapshot, '$.enquiry.currentStatus')), customer.current_status) = :currentStatus", { currentStatus: q.currentStatus });
+    for (const [column, value] of Object.entries({ 'lead.status': q.status, 'lead.customer_id': q.customerId, 'lead.source_id': q.sourceId, 'lead.product_id': q.productId, 'lead.assigned_to_id': q.assignedToId })) {
+      if (value) qb.andWhere(`${column} = :${column.replace('.', '_')}`, { [column.replace('.', '_')]: value });
+    }
+    qb.orderBy('lead.createdAt', 'DESC').addOrderBy('lead.id', 'DESC');
+    await writeCrmExcelExport(res, 'Leads_Export.xlsx', 'Leads', [
+      { header: 'Lead ID', key: 'businessId', width: 20, text: true }, { header: 'Customer', key: 'customerName', width: 28 },
+      { header: 'Mobile', key: 'mobile', width: 20, text: true }, { header: 'Source', key: 'sourceName', width: 24 },
+      { header: 'Campaign', key: 'campaignName', width: 24 }, { header: 'Product', key: 'productName', width: 26 },
+      { header: 'Required Amount', key: 'requiredAmount', width: 20 }, { header: 'Status', key: 'status', width: 20 },
+      { header: 'Current Status', key: 'currentStatus', width: 26 }, { header: 'Created Date', key: 'createdAt', width: 18, date: true },
+      { header: 'Assigned To', key: 'assignedFirstName', width: 22 }, { header: 'Assigned To Last Name', key: 'assignedLastName', width: 24 },
+    ], await qb.stream() as AsyncIterable<Record<string, unknown>>);
+  } catch (error) { next(error); }
 };
 export const createLead: RequestHandler = async (req, res, next) => {
   try {
